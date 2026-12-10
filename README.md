@@ -21,11 +21,16 @@ Windows 用の 7 セグメント液晶風デスククロックです。起動時
 6. 調整パネル（右クリック →「調整」で出したときだけ）
 
 - **円グラフ**：秒の右下の小さな円です。0.1 秒ごとに 36° ずつ塗りつぶされ、秒が変わると空に戻ります。まだ塗られていない部分も液晶のように薄く見えます。
-- **日付**：時刻の左に「12月10日木」のように、時刻の半分ほどの高さで下を揃えて表示します（「月」「日」はごく小さく、曜日は 9×9 マスのドット液晶で描いています）。右クリックの「表示設定」で全部の時計をまとめて出し入れでき、隠すとウィンドウが狭くなります。月の十の位は 0 か 1 しかないので、細い「1」（2 セグメント）で描いて幅を節約しています。区切り線は点灯したセグメントと同じ濃い色です。
-- **AM/PM と 24H**：既定は AM/PM 表示です。十の位は空か 1 なので細い「1」で描き、ウィンドウを狭くしています。小さな液晶風の「AM」「PM」が曜日の上に縦に並びます（点灯しているほうが濃く表示されます）。24 時間表示にすると、同じ場所に「24H」と出ます。区切り線の両側の余白はほとんどなく、日付と時刻をぴったり並べています。
-- **日付を縦に表示**：曜日なしで、月と日を縦に並べます（桁をそろえ、太く大きい数字を区切り線にぴったり寄せています）。その間に「24H」「AM」「PM」を小さな液晶表示として横に並べます（今使っているものが点灯）。ウィンドウはいちばん狭くなります。
+- **日付**：時刻の左に「12月10日木」のように、時刻の半分ほどの高さで下を揃えて表示します（「月」「日」はごく小さく、曜日は 9×9 マスのドット液晶で描いています）。右クリックの「表示設定」で、日付の並べ方を 4 種類から選べます（下記）。月の十の位は 0 か 1 しかないので、細い「1」（2 セグメント）で描いて幅を節約しています。区切り線は点灯したセグメントと同じ濃い色です。
+- **表示設定（日付の並べ方）**：右クリック →「表示設定」で、次の 4 つのうち 1 つを選びます（ラジオボタン。ini の `[Clock] Layout` に 0〜3 で保存）。
+  - `日付＋曜日`：月日と曜日を横に並べます。24H / AM / PM の表示灯が曜日の上に縦に並びます。
+  - `日付`：曜日なしの月日。24H / AM / PM は日付の右、区切り線の手前に縦に並びます。
+  - `時間のみ`：日付なし。24H / AM / PM は秒の上に縦に並びます。ウィンドウはいちばん狭くなります。
+  - `日付縦`：曜日なしで、月と日を縦に並べます。その間に 24H / AM / PM を横に詰めて並べます。
+- **24H / AM / PM の表示灯**：3 つとも決まった位置にいつも描かれ、今のものが点灯、ほかは消灯（薄い色）になります。文字が書き換わることはありません。
+- **AM/PM と 24H の時刻**：既定は AM/PM 表示です。十の位は空か 1 なので細い「1」で描き、ウィンドウを狭くしています。区切り線の両側の余白はほとんどなく、日付と時刻をぴったり並べています。
 - **電波マーク**：塔と電波が点灯 = 同期は正常（最後の同期が「同期間隔 × 2 + 10 分」以内で、往復時間が 200 ms 以下）。塔だけ点灯 = 同期が古いか往復時間が長い。全部薄い = まだ一度も同期できていない。
-- **液晶の枠**：外側の縁（上から光が当たったように明るい上辺と暗い下辺）、一段くぼんだ段差、ガラス面の上と左の内側の影、下と右のかすかなハイライトで、市販のデスククロックのような立体感を出しています。枠はラメと一緒にキャッシュした絵に描き、大きさや表示が変わったときだけ描き直します（2つめの時計は薄オレンジの色合いのままです）。
+- **液晶の枠**：正面から見たように平らに見える枠です。平らな縁と、一段くぼんだ段差、ガラス面の内側の影を、上下左右すべて同じ濃さで描いています（上から光が当たったような偏りはありません）。くぼんだ奥行きの感じは残しています。枠はラメと一緒にキャッシュした絵に描き、大きさや表示が変わったときだけ描き直します（2つめの時計は薄オレンジの色合いのままです）。
 - **ダブルクリック**：2つ表示しているときは、ダブルクリックした時計だけを残して、もう一方を隠します。隠した時計のアラームは、行がそのまま残り、鳴ります。1 つだけのときにダブルクリックすると、両方に戻ります。
 - 何もないところをドラッグすると、ウィンドウを動かせます。右上の画鋲で「常に手前に表示」を切り替えます。
 
@@ -37,7 +42,7 @@ Windows 用の 7 セグメント液晶風デスククロックです。起動時
 - `アラームを追加…`：その時計にアラームを追加するダイアログを、メイン画面の右側に開きます（8 個まで。画面の端ではモニターの作業領域に収めます）。
 - `名前と差の設定…`（2つめの時計だけ）：名前と、精確な時計との差を入力します。
 - `プリセット`（2つめの時計だけ）：保存した名前と差を選ぶと、そのまま切り替わります。
-- `表示設定`（すべての時計に共通。ini に保存します）：`月日を表示` / `曜日を表示` / `円グラフを表示` / `24時間表示`（オフ = AM/PM） / `日付を縦に表示`
+- `表示設定`（すべての時計に共通。ini に保存します）：`日付＋曜日` / `日付` / `時間のみ` / `日付縦`（この 4 つから 1 つ）、区切り線の下に `円グラフを表示` / `24時間表示`（オフ = AM/PM）のオンオフ
 - `今すぐ時刻を合わせる`
 - 同期の状態（サーバー名・前回の同期からの時間・PC の時計との差・往復時間。選べません）
 - `終了`
@@ -97,7 +102,8 @@ Windows 用の 7 セグメント液晶風デスククロックです。起動時
 |---|---|
 | `[Clock] Server` | 時刻サーバー（既定 `ntp.nict.jp`） |
 | `[Clock] SyncMinutes` | 同期の間隔（分、既定 60、最小 10） |
-| `[Clock] ShowDate` / `ShowWeek` / `ShowPie` / `H24`（1 = 24 時間、既定 0 = AM/PM） / `VerticalDate` | 表示設定 |
+| `[Clock] Layout` | 日付の並べ方（0 = 日付＋曜日、1 = 日付、2 = 時間のみ、3 = 日付縦） |
+| `[Clock] ShowPie` / `H24`（1 = 24 時間、既定 0 = AM/PM） | 円グラフ、24 時間表示 |
 | `[Clock] ShowPrecise` / `ShowSecond` / `Topmost` / `X` / `Y` | 時計の表示、常に手前、位置 |
 | `[Second] Name` / `Centis` | 2つめの時計の名前と差（0.01 秒単位、`−235` = −2.35 秒） |
 | `[Presets] 名前=差` | プリセット（差は 0.01 秒単位） |
@@ -126,10 +132,10 @@ Win32 API と GDI+（Windows 標準）だけで書いた C のプログラムで
 A 7-segment LCD-style desk clock for Windows. It measures the PC clock's offset against an NTP server (`ntp.nict.jp` by default) over SNTP at startup and every hour, and shows system time plus that offset. It never changes the OS clock.
 
 - A small solid pie fills by 36° every 0.1 s and restarts exactly on the second. A radio-clock mark shows whether the last sync is recent and had a short round trip.
-- Large digits fill the LCD; the date (`12月10日木`, half height, weekday as a 9x9 dot-matrix glyph) sits left of the time and can be hidden, or switched to a compact layout. Double-click a clock to keep only that one (the hidden clock's alarm rows stay and keep working); double-click when only one is shown to restore both.
+- Large digits fill the LCD; the date (`12月10日木`, half height, weekday as a 9x9 dot-matrix glyph) sits left of the time and its layout is selectable. Double-click a clock to keep only that one (the hidden clock's alarm rows stay and keep working); double-click when only one is shown to restore both.
 - A second clock (pale orange frame) shows the precise time plus an offset with 0.01 s resolution, titled `name (offset)` above its frame. Its right-click menu opens an adjust panel (`+1 s`/`−1 s`, `SET`, `+0.1 s`/`−0.1 s`, `OK`), a name/offset dialog, and saved presets. SET rounds the precise time to the nearest minute at the moment the target clock shows :00; OK saves the name and offset as a preset (or the untitled slot).
 - Up to 8 alarms per clock, all always shown under their clock; a disabled alarm loses its bell and has only its frame faded (the text stays readable). Add one from the clock's right-click menu (large segment time, hold-to-repeat hour/minute −/+, once / every-day buttons, weekday switches, hold-to-sound TEST). Right-click an alarm row to disable/enable or delete it; a once-alarm stays after ringing, disabled, and can be re-enabled. Click anywhere to stop a ringing alarm.
-- Right-click → Display settings (global, saved to the ini): date, weekday, pie, 24H (default: AM/PM; the hour/month tens digit is a narrow two-segment "1" so the window is narrower), and a vertical date (month over day in bold digits against the divider, with small 24H/AM/PM LCD legends between them, no weekday). The AM/PM (or 24H) legend sits above the weekday and the divider has almost no padding. The LCD frames are bevelled and recessed (drawn once into the cached case bitmap). The add-alarm dialog opens to the right of the main window on a beige background; the offset clock's menu starts with Adjust and a separator.
+- Display settings offer four exclusive layouts (date + weekday, date, time only, vertical date; `[Clock] Layout` in the ini). The 24H / AM / PM annunciators are always drawn in fixed positions; only the active one is lit. The LCD frame is flat and symmetric, seen straight on, with an even recessed step and inner shadow (cached). The add-alarm dialog opens to the right of the main window on a beige background; the offset clock's menu starts with Adjust and a separator.
 - When the offset clock's offset changes (adjust panel OK, name/offset dialog, preset), its alarms are converted so they ring at the same absolute moment: shifted by the offset change rounded to whole minutes, weekdays rotated when the day wraps, untouched when the rounded change is 0. Converted alarms get a green frame (`ConvN=1` in the ini) until they next ring; disabled alarms are converted too.
 - OS clock changes (w32time steps or slews, manual changes, resume) are detected by comparing the system clock with the interrupt-time counter every 0.1 s; a change of more than 50 ms is compensated immediately and confirmed by a new NTP query.
 - Settings live in `PreciseClock.ini` (UTF-16) next to the exe. Single portable exe (~93 KB), no runtime.

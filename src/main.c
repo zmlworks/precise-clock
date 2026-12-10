@@ -21,7 +21,6 @@
 #define MS 10000LL              /* FILETIME ticks per ms */
 #define CS 100000LL             /* FILETIME ticks per 0.01 s */
 #define JUMP_LIMIT (50 * MS)    /* OS clock moved against the steady clock by more than this -> it was set */
-#define VERT_W 40               /* vertical date: month over day, the 24H / AM / PM legends between them */
 #define TD_W 37                  /* hour and minute digits */
 #define TD_H 62
 #define SD_W 19                  /* seconds digits */
@@ -31,6 +30,7 @@
 #define MAXP 24                  /* presets shown in the menu */
 
 /* ---------- buttons ---------- */
+enum { LAY_DATEWEEK, LAY_DATE, LAY_TIME, LAY_VERT };   /* 表示設定: 日付＋曜日 / 日付 / 時間のみ / 日付縦 */
 enum { B_PIN, B_CLOSE, B_P1S, B_M1S, B_SET, B_P01, B_M01, B_OK, B_COUNT };
 typedef struct { float x, y, w, h; } RF;
 static RF gBtn[B_COUNT], gLcd[2], gMini[2][MAXA], gPie[2], gSecR[2], gReg[2];
@@ -43,7 +43,7 @@ static struct { int cs; wchar_t name[16]; } gS;   /* second clock: difference fr
 static Alarm gA[2][MAXA];
 static int gAN[2];                 /* alarms per clock */
 static long long gNext[2][MAXA];
-static int gShowDate = 1, gShowWeek = 1, gShowPie = 1, gH24, gVert, gShow[2] = { 1, 1 }, gTop, gAdj, gRing = -1, gRingA, gTest;
+static int gLayout = LAY_DATEWEEK, gShowPie = 1, gH24, gShow[2] = { 1, 1 }, gTop, gAdj, gRing = -1, gRingA, gTest;
 static int gCsBase;   /* the offset the offset clock's alarms are written for */
 static int gHover = -1, gPress = -1, gSyncMin = 60;
 static float gScale = 1;
@@ -114,11 +114,10 @@ static void Load(void)
     GetPrivateProfileStringW(L"Clock", L"Server", L"ntp.nict.jp", gServer, 128, gIni);
     gSyncMin = IniInt(L"Clock", L"SyncMinutes", 60);
     if (gSyncMin < 10) gSyncMin = 10;
-    gShowDate = IniInt(L"Clock", L"ShowDate", 1);
-    gShowWeek = IniInt(L"Clock", L"ShowWeek", 1);
+    gLayout = IniInt(L"Clock", L"Layout", LAY_DATEWEEK);
+    if (gLayout < 0 || gLayout > LAY_VERT) gLayout = LAY_DATEWEEK;
     gShowPie = IniInt(L"Clock", L"ShowPie", 1);
     gH24 = IniInt(L"Clock", L"H24", 0);
-    gVert = IniInt(L"Clock", L"VerticalDate", 0);
     gShow[0] = IniInt(L"Clock", L"ShowPrecise", 1);
     gShow[1] = IniInt(L"Clock", L"ShowSecond", 1);
     if (!gShow[0] && !gShow[1]) gShow[0] = gShow[1] = 1;
@@ -153,11 +152,9 @@ static void Save(void)
     }
     WritePrivateProfileStringW(L"Clock", L"Server", gServer, gIni);
     IniPut(L"Clock", L"SyncMinutes", gSyncMin);
-    IniPut(L"Clock", L"ShowDate", gShowDate);
-    IniPut(L"Clock", L"ShowWeek", gShowWeek);
+    IniPut(L"Clock", L"Layout", gLayout);
     IniPut(L"Clock", L"ShowPie", gShowPie);
     IniPut(L"Clock", L"H24", gH24);
-    IniPut(L"Clock", L"VerticalDate", gVert);
     IniPut(L"Clock", L"ShowPrecise", gShow[0]);
     IniPut(L"Clock", L"ShowSecond", gShow[1]);
     IniPut(L"Clock", L"Topmost", gTop);
@@ -525,36 +522,26 @@ static void FillGradRect(GpGraphics *g, RF r, ARGB top, ARGB bot)
     GdipFillRectangle(g, (GpBrush *)b, r.x, r.y, r.w, r.h);
     GdipDeleteBrush((GpBrush *)b);
 }
-static void Shade(GpGraphics *g, RF r, float x0, float y0, float x1, float y1, ARGB a, ARGB b)   /* a gradient strip */
-{
-    GpLineGradient *br;
-    GpPointF p0 = { x0, y0 }, p1 = { x1, y1 };
-    GdipCreateLineBrush(&p0, &p1, a, b, WrapModeTileFlipXY, &br);
-    GdipFillRectangle(g, (GpBrush *)br, r.x, r.y, r.w, r.h);
-    GdipDeleteBrush((GpBrush *)br);
-}
-/* a desk-clock LCD frame: raised rim lit from above, a recessed step, the glass with an inner shadow top and left
-   and a faint highlight bottom and right. Drawn once into the case bitmap. */
+/* a desk-clock LCD frame seen straight on: a flat rim, a recessed step of even shade, and an even inner shadow all round the glass
+   (no light from above, so nothing looks tilted). Drawn once into the case bitmap. */
 static void Bezel(GpGraphics *g, RF r, int i)
 {
-    const ARGB hi = i ? ARGB(255, 255, 226, 186) : ARGB(255, 104, 106, 112), lo = i ? ARGB(255, 208, 144, 86) : ARGB(255, 20, 21, 24);
+    const ARGB rim = i ? ARGB(255, 236, 182, 126) : ARGB(255, 56, 57, 61), step = i ? ARGB(255, 214, 156, 98) : ARGB(255, 28, 29, 32);
     RF in = { r.x + 2.5f, r.y + 2.5f, r.w - 5, r.h - 5 }, p = { r.x + 5, r.y + 5, r.w - 10, r.h - 10 };
-    GpPath *glass = RRect(p, 4);
+    GpPath *glass = RRect(p, 4), *o;
     GpPen *pen;
-    FillRRc(g, (RF){ r.x, r.y + 1.5f, r.w, r.h }, 8, ARGB(80, 0, 0, 0));   /* shadow on the case */
-    FillGrad(g, r, 8, hi, lo);                                              /* raised rim */
-    FillGrad(g, in, 6, lo, hi);                                             /* the step down to the glass, lit the other way */
-    GdipCreatePen1(ARGB(150, 0, 0, 0), 1, UnitWorld, &pen);
-    GdipDrawLine(g, pen, p.x + 3, p.y - 0.5f, p.x + p.w - 3, p.y - 0.5f);   /* edge of the recess: dark above, light below */
-    GdipSetPenColor(pen, ARGB(110, 255, 255, 255));
-    GdipDrawLine(g, pen, p.x + 3, p.y + p.h + 0.5f, p.x + p.w - 3, p.y + p.h + 0.5f);
-    GdipDeletePen(pen);
+    FillRRc(g, r, 8, rim);
+    FillRRc(g, in, 6, step);
     FillRRc(g, p, 4, LCD_BG);
     GdipSetClipPath(g, glass, CombineModeReplace);
-    Shade(g, (RF){ p.x, p.y, p.w, 8 }, 0, p.y, 0, p.y + 8, ARGB(110, 0, 0, 0), ARGB(0, 0, 0, 0));
-    Shade(g, (RF){ p.x, p.y, 6, p.h }, p.x, 0, p.x + 6, 0, ARGB(70, 0, 0, 0), ARGB(0, 0, 0, 0));
-    Shade(g, (RF){ p.x, p.y + p.h - 3, p.w, 3 }, 0, p.y + p.h, 0, p.y + p.h - 3, ARGB(46, 255, 255, 255), ARGB(0, 255, 255, 255));
-    Shade(g, (RF){ p.x + p.w - 3, p.y, 3, p.h }, p.x + p.w, 0, p.x + p.w - 3, 0, ARGB(30, 255, 255, 255), ARGB(0, 255, 255, 255));
+    for (int k = 0; k < 3; k++) {   /* inner shadow: three nested strokes fading inward, the same on every side */
+        const float d = 0.75f + k;
+        o = RRect((RF){ p.x - d, p.y - d, p.w + 2 * d, p.h + 2 * d }, 4 + d);
+        GdipCreatePen1(ARGB(k == 0 ? 90 : k == 1 ? 45 : 18, 0, 0, 0), 1.5f, UnitWorld, &pen);
+        GdipDrawPath(g, pen, o);
+        GdipDeletePen(pen);
+        GdipDeletePath(o);
+    }
     GdipResetClip(g);
     GdipDeletePath(glass);
 }
@@ -638,15 +625,19 @@ static void DrawSecs(GpGraphics *g, int i, int sec)   /* seconds: smaller digits
     GdipDeleteBrush((GpBrush *)off);
 }
 
-/* block widths: the date (month, day, then a column for the AM/PM or 24H legend above the weekday) or the vertical date, and the time.
+/* block widths: the date (month, day, then a column for the three indicators above the weekday, or beside the date) or the vertical date, and the time.
    The divider sits 4 px from both sides. */
-static float ColW(void) { return gShowWeek ? 31 : 21; }
-static float DateW(void) { return NarrowW(3.8f) + 2 + 16 + 12 + 17 + 16 + 9 + 3 + ColW(); }
-static float LeftW(void) { return gVert ? VERT_W + 9 : gShowDate ? DateW() + 9 : 0; }
+#define VERT_LEG 33.0f          /* vertical date: 24H / AM / PM packed tight */
+static float DateW(void) { return NarrowW(3.8f) + 2 + 16 + 12 + 17 + 16 + 9 + 3 + (gLayout == LAY_DATEWEEK ? 31 : 20); }
+static float LeftW(void) { return gLayout == LAY_VERT ? VERT_LEG + 2 + 9 : gLayout == LAY_TIME ? 0 : DateW() + 9; }
 static float TimeW(void) { return (gH24 ? TD_W : NarrowW(8.5f)) + 140; }
-static void Legend(GpGraphics *g, const wchar_t *s, RF r, float size, int lit)   /* a printed LCD legend: lit or unlit */
+static void Annun(GpGraphics *g, const SYSTEMTIME *t, float x, float y, float w, float h, float size, int row)
 {
-    Text(g, s, r, size, lit ? LCD_INK : FADE(LCD_INK, 60), 1, 0);
+    static const wchar_t *nm[3] = { L"24H", L"AM", L"PM" };
+    const int lit = gH24 ? 0 : t->wHour < 12 ? 1 : 2;
+    static const float fr[3] = { 0, 0.42f, 0.71f };   /* row: left edge of each label as a fraction of w */
+    for (int k = 0; k < 3; k++)   /* the rect is wider than the label (left-aligned, no clip), so nothing is cut off by a tight cell */
+        Text(g, nm[k], row ? (RF){ x + w * fr[k], y, 60, h } : (RF){ x, y + k * h / 3, w, h / 3 }, size, k == lit ? LCD_INK : FADE(LCD_INK, 60), row ? 0 : 1, 0);
 }
 static void DrawClock(GpGraphics *g, int i)   /* the bezel and glass are in the cached case bitmap */
 {
@@ -659,8 +650,8 @@ static void DrawClock(GpGraphics *g, int i)   /* the bezel and glass are in the 
     GdipCreateSolidFill(LCD_OFF, &off);
     if (!ok) t = (SYSTEMTIME){ 0 };
     hh = gH24 ? t.wHour : (t.wHour + 11) % 12 + 1;
-    if (gVert || gShowDate) {   /* the date block, then a divider in the lit colour */
-        const int c = gVert;
+    if (gLayout != LAY_TIME) {   /* the date block, then a divider in the lit colour */
+        const int c = gLayout == LAY_VERT;
         const float dw = c ? 14 : 15, dh = c ? 25 : 31, th = c ? 3.5f : 3.8f, my = c ? y : base - dh, dy = base - dh;
         GpPen *pen;
         float mx = x;
@@ -672,23 +663,13 @@ static void DrawClock(GpGraphics *g, int i)   /* the bezel and glass are in the 
         Digit(g, (GpBrush *)on, (GpBrush *)off, t.wDay >= 10 ? t.wDay / 10 : -1, mx, dy, dw, dh, th); mx += dw + (c ? 1.5f : 2);
         Digit(g, (GpBrush *)on, (GpBrush *)off, t.wDay % 10, mx, dy, dw, dh, th); mx += dw + 1;
         Text(g, L"日", (RF){ mx, dy + dh - 10, 9, 10 }, 7, LCD_INK, 1, 0);
-        if (c) {   /* 24H AM PM between month and day */
-            RF q = { x, y + dh, 15, dy - y - dh };
-            Legend(g, L"24H", q, 7, gH24);
-            q.x += 15; q.w = 12.5f;
-            Legend(g, L"AM", q, 7, !gH24 && t.wHour < 12);
-            q.x += 12.5f;
-            Legend(g, L"PM", q, 7, !gH24 && t.wHour >= 12);
-        } else {   /* the legend sits above the weekday */
-            RF q = { x + DateW() - ColW(), y + 2, ColW(), 14 };
-            if (gH24) { q.y += 7; Legend(g, L"24H", q, 9.5f, 1); }
-            else {
-                Legend(g, L"AM", q, 9.5f, t.wHour < 12);
-                q.y += 14;
-                Legend(g, L"PM", q, 9.5f, t.wHour >= 12);
-            }
-            if (gShowWeek) Kanji(g, (GpBrush *)on, (GpBrush *)off, (t.wDayOfWeek + 6) % 7, x + DateW() - ColW(), dy, dh);
-        }
+        if (c)   /* 24H AM PM between month and day */
+            Annun(g, &t, x, y + dh, VERT_LEG, dy - y - dh, 6.5f, 1);
+        else if (gLayout == LAY_DATEWEEK) {   /* stacked indicators above the weekday */
+            Annun(g, &t, x + DateW() - 31, y - 4, 31, 33, 8.5f, 0);
+            Kanji(g, (GpBrush *)on, (GpBrush *)off, (t.wDayOfWeek + 6) % 7, x + DateW() - 31, dy, dh);
+        } else   /* 日付: stacked indicators beside the date, centred on its height */
+            Annun(g, &t, x + DateW() - 20, y + 1, 20, TD_H - 2, 8, 0);   /* centred on the LCD height */
         GdipCreatePen1(LCD_INK, 1.3f, UnitWorld, &pen);
         GdipDrawLine(g, pen, tx - 4.5f, p.y + 12, tx - 4.5f, p.y + p.h - 12);
         GdipDeletePen(pen);
@@ -697,10 +678,8 @@ static void DrawClock(GpGraphics *g, int i)   /* the bezel and glass are in the 
     x = HourMin(g, (GpBrush *)on, (GpBrush *)off, ok ? hh : 0, ok ? t.wMinute : 0, tx, y, TD_W, TD_H, 8.5f, 5, 14, !gH24);
     gSecR[i] = (RF){ x + 8, base - SD_H - 1, 47, SD_H + 2 };
     DrawSecs(g, i, t.wSecond);
-    if (!gH24 && !gVert && !gShowDate) {   /* no date block to carry the AM / PM legend */
-        Legend(g, L"AM", (RF){ x + 8, y + 2, 22, 14 }, 9.5f, t.wHour < 12);
-        Legend(g, L"PM", (RF){ x + 30, y + 2, 22, 14 }, 9.5f, t.wHour >= 12);
-    }
+    if (gLayout == LAY_TIME)   /* 時間のみ: the indicators sit above the seconds */
+        Annun(g, &t, x + 6, y + 1, 47, 25, 8, 0);
     gPie[i] = gShowPie ? (RF){ x + 8 + 48, base - PIE, PIE, PIE } : (RF){ 0 };   /* small, right of the seconds, on the baseline */
     GdipDeleteBrush((GpBrush *)on);
     GdipDeleteBrush((GpBrush *)off);
@@ -1258,7 +1237,7 @@ static LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 /* ---------- right-click menu: an alarm row, or the clock under the cursor plus the shared items ---------- */
-enum { M_DATE = 100, M_ADD, M_ADJ, M_NAME, M_SYNC, M_EXIT, M_ATOG, M_ADEL, M_VWEEK, M_VPIE, M_V24, M_VVERT, M_PRESET };
+enum { M_LAY0 = 100, M_ADD = 104, M_ADJ, M_NAME, M_SYNC, M_EXIT, M_ATOG, M_ADEL, M_VPIE, M_V24, M_PRESET };
 static wchar_t gPn[MAXP + 1][16];
 static int gPc[MAXP + 1];
 static int Presets(HMENU sub)   /* saved names and differences, then 無題; returns how many */
@@ -1322,11 +1301,14 @@ static void Menu(void)
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     }
     view = CreatePopupMenu();
-    AppendMenuW(view, MF_STRING | (gShowDate ? MF_CHECKED : 0) | (gVert ? MF_GRAYED : 0), M_DATE, L"月日を表示");
-    AppendMenuW(view, MF_STRING | (gShowWeek ? MF_CHECKED : 0) | (gVert || !gShowDate ? MF_GRAYED : 0), M_VWEEK, L"曜日を表示");
+    {
+        static const wchar_t *lay[4] = { L"日付＋曜日", L"日付", L"時間のみ", L"日付縦" };
+        for (int k = 0; k < 4; k++) AppendMenuW(view, MF_STRING, M_LAY0 + k, lay[k]);
+        CheckMenuRadioItem(view, M_LAY0, M_LAY0 + 3, M_LAY0 + gLayout, MF_BYCOMMAND);
+    }
+    AppendMenuW(view, MF_SEPARATOR, 0, NULL);
     AppendMenuW(view, MF_STRING | (gShowPie ? MF_CHECKED : 0), M_VPIE, L"円グラフを表示");
     AppendMenuW(view, MF_STRING | (gH24 ? MF_CHECKED : 0), M_V24, L"24時間表示（オフ：AM/PM）");
-    AppendMenuW(view, MF_STRING | (gVert ? MF_CHECKED : 0), M_VVERT, L"日付を縦に表示");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)view, L"表示設定");
     AppendMenuW(m, MF_STRING | (gBusy ? MF_GRAYED : 0), M_SYNC, L"今すぐ時刻を合わせる");
     if (gSynced) swprintf(s, 160, L"%ls: %lld分前  PCとの差 %+.3f秒  往復 %lldms", gServer, (Mono() - gSyncMono) / CL_TICK / 60, gOff / (double)CL_TICK, gRtt / MS);
@@ -1342,12 +1324,10 @@ static void Menu(void)
     else if (cmd == M_ADD) OpenDlg(1, c);
     else if (cmd == M_NAME) OpenDlg(2, 1);
     else if (cmd == M_ADJ) { gAdj ^= 1; Relayout(); }
-    else if (cmd >= M_DATE && cmd < M_PRESET) {
-        if (cmd == M_DATE) gShowDate ^= 1;
-        else if (cmd == M_VWEEK) gShowWeek ^= 1;
+    else if (cmd >= M_LAY0 && cmd < M_PRESET) {
+        if (cmd < M_LAY0 + 4) gLayout = cmd - M_LAY0;
         else if (cmd == M_VPIE) gShowPie ^= 1;
         else if (cmd == M_V24) gH24 ^= 1;
-        else if (cmd == M_VVERT) gVert ^= 1;
         else return;
         Save();
         Relayout();
@@ -1517,8 +1497,10 @@ static int Shot(const wchar_t *file, const wchar_t *what)
     gAN[0] = 2; gAN[1] = 3;
     if (!wcscmp(what, L"adjust")) { gAdj = 1; gAN[0] = gAN[1] = 0; }
     if (!wcscmp(what, L"h24")) gH24 = 1;
-    if (!wcscmp(what, L"vertical")) { gVert = 1; gAN[0] = 1; gAN[1] = 0; }
-    if (!wcscmp(what, L"nopie")) { gShowPie = 0; gShowWeek = 0; }
+    if (!wcscmp(what, L"vertical")) { gLayout = LAY_VERT; gAN[0] = 1; gAN[1] = 0; }
+    if (!wcscmp(what, L"nopie")) { gShowPie = 0; }
+    if (!wcscmp(what, L"date")) gLayout = LAY_DATE;
+    if (!wcscmp(what, L"time")) gLayout = LAY_TIME;
     if (!wcscmp(what, L"hidden")) gShow[1] = 0;   /* the offset clock hidden, its alarm rows stay */
     if (!wcscmp(what, L"single")) { gShow[0] = 0; gSynced = 0; }
     gScale = 2;
