@@ -211,7 +211,6 @@ static void SoundStop(void)
 }
 
 static void Relayout(void);
-static void DlgShow(void);
 static HWND gDlg;
 static int gDlgKind, gDlgK;
 static void Ring(int i, int k)
@@ -256,7 +255,6 @@ static int CheckAlarm(int i, long long now)   /* returns 1 when one fired (the a
         gNext[i][k] = cl_alarm_next(a, w);
         fired = 1;
     }
-    if (fired && gDlg && gDlgKind == 1 && gDlgK == i) DlgShow();
     return fired;
 }
 
@@ -616,22 +614,24 @@ static void Bell(GpGraphics *g, GpBrush *b, float cx, float cy)
     GdipFillEllipse(g, b, cx - 1.6f, cy + 4.5f, 3.2f, 3.2f);
 }
 
-static void DrawMini(GpGraphics *g, int i, int k)
+#define FADE(c, a) (((c) & 0xFFFFFF) | (ARGB)(a) << 24)
+static void DrawMini(GpGraphics *g, int i, int k)   /* a disabled alarm is drawn faded, frame and all */
 {
     RF r = gMini[i][k], p = { r.x + 2.5f, r.y + 2.5f, r.w - 5, r.h - 5 };
     const Alarm *a = &gA[i][k];
+    ARGB ink = a->on ? LCD_INK : FADE(LCD_INK, 70), dim = a->on ? LCD_OFF : FADE(LCD_OFF, 12);
     GpSolidFill *on, *off;
     float x;
     int d;
-    if (r.w <= 0) return;   /* enabled alarms are always shown */
-    FillRRc(g, r, 5, i ? BEZEL1 : BEZEL0);
-    FillRRc(g, p, 3, LCD_BG);
+    if (r.w <= 0) return;
+    FillRRc(g, r, 5, a->on ? (i ? BEZEL1 : BEZEL0) : FADE(i ? BEZEL1 : BEZEL0, 70));
+    FillRRc(g, p, 3, a->on ? LCD_BG : FADE(LCD_BG, 90));
     if (gRing == i && gRingA == k && (gNow / (500 * MS)) % 2) return;      /* blink while ringing */
-    GdipCreateSolidFill(LCD_INK, &on);
-    GdipCreateSolidFill(LCD_OFF, &off);
+    GdipCreateSolidFill(ink, &on);
+    GdipCreateSolidFill(dim, &off);
     Bell(g, (GpBrush *)on, p.x + 9, p.y + 9);
     x = HourMin(g, (GpBrush *)on, (GpBrush *)off, a->hm / 60, a->hm % 60, p.x + 20, p.y + 3, 9, 13, 2.3f, 2, 6) + 8;
-    if (!a->days) Text(g, L"一回", (RF){ x, p.y, 30, p.h }, 10, LCD_INK, 0, 0);
+    if (!a->days) Text(g, L"一回", (RF){ x, p.y, 30, p.h }, 10, ink, 0, 0);
     else for (d = 0; d < 7; d++)   /* selected weekdays lit, the others faint */
         Kanji(g, (GpBrush *)(a->days & cl_day_bit(d) ? on : off), NULL, d, x + d * 12, p.y + 2.75f, 13.5f);
     GdipDeleteBrush((GpBrush *)on);
@@ -722,7 +722,7 @@ static void DrawAll(GpGraphics *g)
         cl_fmt_diff(d, 40, gS.cs);
         if (gS.name[0]) swprintf(s, 64, L"%ls（%ls）", gS.name, d);
         else lstrcpyW(s, d);
-        Text(g, s, (RF){ gLcd[1].x + 6, gLcd[1].y - 20, gLcd[1].w - 12, 19 }, 12, TXT, 0, 0);
+        Text(g, s, (RF){ gLcd[1].x + 6, gLcd[1].y - 26, gLcd[1].w - 12, 25 }, 15.5f, TXT, 0, 0);
     }
     for (i = 0; i < 2; i++) if (Visible(i)) {
         DrawClock(g, i);
@@ -746,11 +746,10 @@ static void Layout(void)
         float y0 = y, mx = 10;
         int any = 0;
         if (!Visible(i)) { gLcd[i] = gPie[i] = gReg[i] = (RF){ 0 }; continue; }
-        if (i) y += 20;   /* title row: name and difference */
+        if (i) y += 26;   /* title row: name and difference */
         gLcd[i] = (RF){ 10, y, gW - 20, 90 };
         y += 94;
         for (k = 0; k < gAN[i]; k++) {   /* enabled alarms, as many per row as fit */
-            if (!gA[i][k].on && !(gRing == i && gRingA == k)) continue;
             if (mx + 170 > gW - 10) { mx = 10; y += 28; }
             gMini[i][k] = (RF){ mx, y, 170, 24 };
             mx += 174; any = 1;
@@ -918,15 +917,29 @@ static int ClockAt(POINT sp, int face)   /* which clock is under a screen point 
     return -1;
 }
 
-/* ---------- small dialogs (alarms of one clock, name and difference) ---------- */
-enum { D_ON = 10, D_HM, D_H, D_HP, D_MM, D_M, D_MP, D_DAY0, D_DAYS = D_DAY0 + 7, D_LIST, D_ADD, D_DEL, D_TEST,
-       D_NAME, D_POS, D_NEG, D_OH, D_OM, D_OS };
-static int gDlgInit, gSel = -1, gRep, gRepN, gRepMouse;
+static int MiniAt(POINT sp, int *clk, int *k)   /* an alarm row under a screen point */
+{
+    RECT wr;
+    float x, y;
+    int i, n;
+    GetWindowRect(gWnd, &wr);
+    x = (sp.x - wr.left) / gScale; y = (sp.y - wr.top) / gScale;
+    for (i = 0; i < 2; i++)
+        for (n = 0; n < gAN[i]; n++) {
+            RF r = gMini[i][n];
+            if (Visible(i) && r.w > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) { *clk = i; *k = n; return 1; }
+        }
+    return 0;
+}
+
+/* ---------- small dialogs (add an alarm, name and difference) ---------- */
+enum { D_LCD = 10, D_HM, D_HP, D_MM, D_MP, D_ONCE, D_DAILY, D_DAY0, D_DAYS = D_DAY0 + 7, D_TEST, D_NAME, D_POS, D_NEG, D_OH, D_OM, D_OS };
+static int gDlgInit, gRep, gRepN, gRepMouse, gNewHm, gNewDays;
 static HFONT gDlgFont;
 static float gDs;
 static HWND Ctl(const wchar_t *cls, const wchar_t *txt, DWORD st, int x, int y, int w, int h, int id)
 {
-    HWND c = CreateWindowExW(wcscmp(cls, L"EDIT") && wcscmp(cls, L"LISTBOX") ? 0 : WS_EX_CLIENTEDGE, cls, txt, WS_CHILD | WS_VISIBLE | st,
+    HWND c = CreateWindowExW(wcscmp(cls, L"EDIT") ? 0 : WS_EX_CLIENTEDGE, cls, txt, WS_CHILD | WS_VISIBLE | st,
                              (int)(x * gDs), (int)(y * gDs), (int)(w * gDs), (int)(h * gDs), gDlg, (HMENU)(INT_PTR)id, gInst, NULL);
     SendMessageW(c, WM_SETFONT, (WPARAM)gDlgFont, TRUE);
     return c;
@@ -943,25 +956,28 @@ static LRESULT CALLBACK TestProc(HWND h, UINT m, WPARAM w, LPARAM l)   /* TEST: 
     }
     return r;
 }
-static void Step(int id)   /* hour or minute −/+ of the selected alarm */
+static void Redraw(int id) { InvalidateRect(GetDlgItem(gDlg, id), NULL, FALSE); }
+static void Step(int id)   /* hour or minute -/+ of the new alarm */
 {
-    Alarm *a;
-    int h, m;
-    if (gSel < 0) return;
-    a = &gA[gDlgK][gSel];
-    h = a->hm / 60; m = a->hm % 60;
+    int h = gNewHm / 60, m = gNewHm % 60;
     if (id == D_HM) h = (h + 23) % 24;
     else if (id == D_HP) h = (h + 1) % 24;
     else if (id == D_MM) m = (m + 59) % 60;
     else m = (m + 1) % 60;
-    a->hm = h * 60 + m;
-    a->on = 1;
-    ArmAlarms();
-    DlgShow();
-    Relayout();
+    gNewHm = h * 60 + m;
+    Redraw(D_LCD);
 }
-static LRESULT CALLBACK RepProc(HWND h, UINT m, WPARAM w, LPARAM l)   /* −/+: one step on press, then repeats faster while held */
+static void ShowDays(void)   /* the mode buttons, weekday switches and the label follow gNewDays */
 {
+    wchar_t s[16];
+    int k;
+    cl_days_label(s, 16, gNewDays);
+    SetDlgItemTextW(gDlg, D_DAYS, s);
+    for (k = D_ONCE; k < D_DAYS; k++) Redraw(k);
+}
+static LRESULT CALLBACK RepProc(HWND h, UINT m, WPARAM w, LPARAM l)   /* -/+: one step on press, then repeats faster while held */
+{
+    LRESULT r;
     if (m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK) {
         gRep = GetDlgCtrlID(h); gRepN = 0; gRepMouse = 1;
         Step(gRep);
@@ -969,41 +985,10 @@ static LRESULT CALLBACK RepProc(HWND h, UINT m, WPARAM w, LPARAM l)   /* −/+: 
     } else if (gRep && (m == WM_LBUTTONUP || m == WM_CAPTURECHANGED)) {
         gRep = 0;
         KillTimer(gDlg, 1);
-        Save();
     }
-    return CallWindowProcW(gBtnProc, h, m, w, l);
-}
-static void DlgShow(void)   /* the list and the selected alarm's controls */
-{
-    HWND lb = GetDlgItem(gDlg, D_LIST);
-    wchar_t s[48], d[16];
-    int k, n = gAN[gDlgK];
-    if (!gDlg || gDlgKind != 1) return;
-    gDlgInit = 1;
-    SendMessageW(lb, WM_SETREDRAW, FALSE, 0);
-    SendMessageW(lb, LB_RESETCONTENT, 0, 0);
-    for (k = 0; k < n; k++) {
-        const Alarm *a = &gA[gDlgK][k];
-        cl_days_label(d, 16, a->days);
-        swprintf(s, 48, L"%2d:%02d  %ls%ls", a->hm / 60, a->hm % 60, d, a->on ? L"" : L"（オフ）");
-        SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)s);
-    }
-    if (gSel >= n) gSel = n - 1;
-    SendMessageW(lb, LB_SETCURSEL, gSel, 0);
-    SendMessageW(lb, WM_SETREDRAW, TRUE, 0);
-    InvalidateRect(lb, NULL, TRUE);
-    for (k = D_ON; k <= D_DAYS; k++) EnableWindow(GetDlgItem(gDlg, k), gSel >= 0);
-    EnableWindow(GetDlgItem(gDlg, D_DEL), gSel >= 0);
-    EnableWindow(GetDlgItem(gDlg, D_ADD), n < MAXA);
-    if (gSel >= 0) {
-        const Alarm *a = &gA[gDlgK][gSel];
-        CheckDlgButton(gDlg, D_ON, a->on);
-        swprintf(s, 48, L"%02d", a->hm / 60); SetDlgItemTextW(gDlg, D_H, s);
-        swprintf(s, 48, L"%02d", a->hm % 60); SetDlgItemTextW(gDlg, D_M, s);
-        cl_days_label(s, 48, a->days); SetDlgItemTextW(gDlg, D_DAYS, s);
-    }
-    for (k = 0; k < 7; k++) InvalidateRect(GetDlgItem(gDlg, D_DAY0 + k), NULL, FALSE);
-    gDlgInit = 0;
+    r = CallWindowProcW(gBtnProc, h, m, w, l);
+    if (m == WM_LBUTTONUP) gRepMouse = 0;   /* the click it sent has been handled */
+    return r;
 }
 static void OpenDlg(int kind, int k)
 {
@@ -1012,10 +997,11 @@ static void OpenDlg(int kind, int k)
     NONCLIENTMETRICSW ncm = { sizeof ncm };
     wchar_t b[40];
     RECT wr, rc, wa;
-    int dx, i, w = kind == 1 ? 360 : 292, h = kind == 1 ? 214 : 168, s, c, d, sc;
+    int dx, i, w = kind == 1 ? 350 : 292, h = kind == 1 ? 296 : 168, s, c, d, sc;
     if (gDlg) DestroyWindow(gDlg);
     gDlgKind = kind; gDlgK = k; gDs = dpi / 96.0f;
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0, dpi);
+    if (kind == 1) ncm.lfMessageFont.lfHeight = ncm.lfMessageFont.lfHeight * 5 / 4;   /* larger text */
     gDlgFont = CreateFontIndirectW(&ncm.lfMessageFont);
     rc = (RECT){ 0, 0, (int)(w * gDs), (int)(h * gDs) };
     AdjustWindowRectExForDpi(&rc, style, FALSE, ex, dpi);
@@ -1023,31 +1009,26 @@ static void OpenDlg(int kind, int k)
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     dx = wr.left - (rc.right - rc.left) - 8;   /* beside the clock, so the clock stays visible */
     if (dx < wa.left) dx = wr.right + 8;
-    gDlg = CreateWindowExW(ex, L"zmlworks.PCDlg", kind == 1 ? (k ? L"アラーム（2つめの時計）" : L"アラーム（精確な時計）") : L"2つめの時計の名前と差",
+    gDlg = CreateWindowExW(ex, L"zmlworks.PCDlg", kind == 1 ? (k ? L"アラームを追加（2つめの時計）" : L"アラームを追加（精確な時計）") : L"2つめの時計の名前と差",
                            style, dx, wr.top, rc.right - rc.left, rc.bottom - rc.top, gWnd, NULL, gInst, NULL);
     gDlgInit = 1;
     if (kind == 1) {
         static const int rep[4] = { D_HM, D_HP, D_MM, D_MP };
-        Ctl(L"LISTBOX", NULL, LBS_NOTIFY | WS_VSCROLL | WS_TABSTOP, 14, 14, 142, 150, D_LIST);
-        Ctl(L"BUTTON", L"追加", BS_PUSHBUTTON | WS_TABSTOP, 14, 172, 68, 28, D_ADD);
-        Ctl(L"BUTTON", L"削除", BS_PUSHBUTTON | WS_TABSTOP, 88, 172, 68, 28, D_DEL);
-        Ctl(L"BUTTON", L"オン", BS_AUTOCHECKBOX | WS_TABSTOP, 172, 14, 80, 22, D_ON);
-        Ctl(L"BUTTON", L"−", BS_PUSHBUTTON | WS_TABSTOP, 172, 44, 30, 28, D_HM);
-        Ctl(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE, 204, 44, 40, 28, D_H);
-        Ctl(L"BUTTON", L"+", BS_PUSHBUTTON | WS_TABSTOP, 246, 44, 30, 28, D_HP);
-        Ctl(L"STATIC", L"時", SS_CENTERIMAGE, 282, 44, 20, 28, -1);
-        Ctl(L"BUTTON", L"−", BS_PUSHBUTTON | WS_TABSTOP, 172, 78, 30, 28, D_MM);
-        Ctl(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE, 204, 78, 40, 28, D_M);
-        Ctl(L"BUTTON", L"+", BS_PUSHBUTTON | WS_TABSTOP, 246, 78, 30, 28, D_MP);
-        Ctl(L"STATIC", L"分", SS_CENTERIMAGE, 282, 78, 20, 28, -1);
-        for (i = 0; i < 7; i++) Ctl(L"BUTTON", NULL, BS_OWNERDRAW | WS_TABSTOP, 172 + i * 24, 114, 22, 24, D_DAY0 + i);
-        Ctl(L"STATIC", L"", 0, 172, 144, 170, 18, D_DAYS);
-        gBtnProc = (WNDPROC)SetWindowLongPtrW(Ctl(L"BUTTON", L"TEST（押している間）", BS_PUSHBUTTON | WS_TABSTOP, 172, 172, 116, 28, D_TEST),
+        static const int rx[4] = { 79, 124, 185, 230 };
+        gNewHm = 7 * 60; gNewDays = 0x7F;
+        Ctl(L"STATIC", NULL, SS_OWNERDRAW, 14, 14, 322, 72, D_LCD);
+        for (i = 0; i < 4; i++) Ctl(L"BUTTON", i & 1 ? L"+" : L"−", BS_PUSHBUTTON | WS_TABSTOP, rx[i], 94, 40, 32, rep[i]);
+        Ctl(L"BUTTON", L"くりかえし", BS_GROUPBOX, 14, 136, 322, 100, -1);
+        Ctl(L"BUTTON", NULL, BS_OWNERDRAW | WS_TABSTOP, 26, 158, 64, 32, D_ONCE);
+        Ctl(L"BUTTON", NULL, BS_OWNERDRAW | WS_TABSTOP, 96, 158, 64, 32, D_DAILY);
+        Ctl(L"STATIC", L"", SS_CENTERIMAGE, 172, 158, 156, 32, D_DAYS);
+        for (i = 0; i < 7; i++) Ctl(L"BUTTON", NULL, BS_OWNERDRAW | WS_TABSTOP, 26 + i * 43, 196, 40, 32, D_DAY0 + i);
+        gBtnProc = (WNDPROC)SetWindowLongPtrW(Ctl(L"BUTTON", L"TEST（押している間）", BS_PUSHBUTTON | WS_TABSTOP, 14, 250, 150, 34, D_TEST),
                                               GWLP_WNDPROC, (LONG_PTR)TestProc);
         for (i = 0; i < 4; i++) SetWindowLongPtrW(GetDlgItem(gDlg, rep[i]), GWLP_WNDPROC, (LONG_PTR)RepProc);
-        Ctl(L"BUTTON", L"閉じる", BS_PUSHBUTTON | WS_TABSTOP, 292, 172, 54, 28, IDCANCEL);
-        gSel = gAN[k] ? 0 : -1;
-        DlgShow();
+        Ctl(L"BUTTON", L"追加", BS_DEFPUSHBUTTON | WS_TABSTOP, 184, 250, 70, 34, IDOK);
+        Ctl(L"BUTTON", L"キャンセル", BS_PUSHBUTTON | WS_TABSTOP, 260, 250, 76, 34, IDCANCEL);
+        ShowDays();
     } else {
         cl_split_cs(gS.cs, &s, &c, &d, &sc);
         Ctl(L"STATIC", L"名前", 0, 14, 17, 40, 18, -1);
@@ -1073,29 +1054,21 @@ static void OpenDlg(int kind, int k)
     gDlgInit = 0;
     ShowWindow(gDlg, SW_SHOW);
 }
-static void AlarmCmd(int id, int code)   /* every change applies at once */
+static void AlarmCmd(int id)   /* the mode buttons and weekday switches of the add dialog */
 {
-    Alarm *a = gSel >= 0 ? &gA[gDlgK][gSel] : NULL;
+    if (id == D_ONCE) gNewDays = 0;
+    else if (id == D_DAILY) gNewDays = 0x7F;
+    else if (id >= D_DAY0 && id < D_DAY0 + 7) gNewDays ^= cl_day_bit(id - D_DAY0);   /* none = once, all = every day */
+    else if (id == D_HM || id == D_HP || id == D_MM || id == D_MP) { if (!gRepMouse) Step(id); return; }   /* the mouse already stepped on press */
+    else return;
+    ShowDays();
+}
+static void AddAlarm(void)
+{
     int *n = &gAN[gDlgK];
-    if (id == D_LIST) {
-        if (code == LBN_SELCHANGE) { gSel = (int)SendDlgItemMessageW(gDlg, D_LIST, LB_GETCURSEL, 0, 0); DlgShow(); }
-        return;
-    }
-    if (code != BN_CLICKED && code != BN_DOUBLECLICKED) return;
-    if (id == D_ADD && *n < MAXA) { gSel = (*n)++; gA[gDlgK][gSel] = (Alarm){ 1, 7 * 60, 0x7F }; }
-    else if (id == D_DEL && a) {
-        if (gRing == gDlgK) StopRing();
-        memmove(a, a + 1, (size_t)(*n - gSel - 1) * sizeof *a);
-        (*n)--;
-    } else if (id == D_ON && a) a->on = IsDlgButtonChecked(gDlg, D_ON) == BST_CHECKED;
-    else if (id >= D_DAY0 && id < D_DAY0 + 7 && a) { a->days ^= cl_day_bit(id - D_DAY0); a->on = 1; }   /* none = once, all = every day */
-    else if (id == D_HM || id == D_HP || id == D_MM || id == D_MP) {
-        if (gRepMouse) { gRepMouse = 0; return; }   /* the mouse already stepped on press */
-        Step(id);
-    } else return;
-    Save();
+    if (*n < MAXA) gA[gDlgK][(*n)++] = (Alarm){ 1, gNewHm, gNewDays };
     ArmAlarms();
-    DlgShow();
+    Save();
     Relayout();
 }
 static void ApplyOffset(void)
@@ -1110,34 +1083,59 @@ static void ApplyOffset(void)
     SavePreset();
     Relayout();
 }
+static void DrawLcd(DRAWITEMSTRUCT *di)   /* the new alarm's time, in the clock's own digits */
+{
+    GpGraphics *g;
+    GpSolidFill *on, *off;
+    RF r = { 0, 0, (di->rcItem.right - di->rcItem.left) / gDs, (di->rcItem.bottom - di->rcItem.top) / gDs };
+    GdipCreateFromHDC(di->hDC, &g);
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipScaleWorldTransform(g, gDs, gDs, MatrixOrderPrepend);
+    FillRRc(g, r, 8, BEZEL0);
+    FillRRc(g, (RF){ 5, 5, r.w - 10, r.h - 10 }, 4, LCD_BG);
+    GdipCreateSolidFill(LCD_INK, &on);
+    GdipCreateSolidFill(LCD_OFF, &off);
+    HourMin(g, (GpBrush *)on, (GpBrush *)off, gNewHm / 60, gNewHm % 60, 65, 9, 40, 56, 7.5f, 5, 16);
+    GdipDeleteBrush((GpBrush *)on);
+    GdipDeleteBrush((GpBrush *)off);
+    GdipDeleteGraphics(g);
+}
 static LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
-    int id = LOWORD(wp), code = HIWORD(wp);
+    int id = LOWORD(wp);
     switch (msg) {
     case WM_COMMAND:
         if (gDlgInit) return 0;
         if (id == IDCANCEL) DestroyWindow(h);
         else if (gDlgKind == 2) { if (id == IDOK) { ApplyOffset(); DestroyWindow(h); } }
-        else if (id != D_TEST) AlarmCmd(id, code);
+        else if (id == IDOK) { AddAlarm(); DestroyWindow(h); }
+        else if (id != D_TEST && HIWORD(wp) == BN_CLICKED) AlarmCmd(id);
         return 0;
-    case WM_TIMER:   /* held −/+: slow at first, then faster */
+    case WM_TIMER:   /* held -/+: slow at first, then faster */
         if (gRep) { Step(gRep); gRepN++; SetTimer(h, 1, gRepN < 5 ? 200 : gRepN < 15 ? 90 : 40, NULL); }
         return 0;
-    case WM_DRAWITEM: {   /* weekday switches: dark = on, pale = off */
+    case WM_DRAWITEM: {   /* mode and weekday switches: dark = on, pale = off */
         DRAWITEMSTRUCT *di = (DRAWITEMSTRUCT *)lp;
-        int k = (int)di->CtlID - D_DAY0, on = gSel >= 0 && (gA[gDlgK][gSel].days & cl_day_bit(k));
-        wchar_t n[2] = { L"月火水木金土日"[k], 0 };
-        HBRUSH b = CreateSolidBrush(di->itemState & ODS_DISABLED ? RGB(236, 237, 239) : on ? RGB(58, 62, 70) : RGB(226, 228, 232));
+        int k = (int)di->CtlID - D_DAY0, on, i;
+        wchar_t n[3] = { 0 };
+        HBRUSH b;
+        if (di->CtlID == D_LCD) { DrawLcd(di); return TRUE; }
+        if (di->CtlID == D_ONCE || di->CtlID == D_DAILY) {
+            on = di->CtlID == D_ONCE ? gNewDays == 0 : gNewDays == 0x7F;
+            lstrcpyW(n, di->CtlID == D_ONCE ? L"一回" : L"毎日");
+        } else { on = (gNewDays & cl_day_bit(k)) != 0; n[0] = L"月火水木金土日"[k]; }
+        b = CreateSolidBrush(on ? RGB(58, 62, 70) : RGB(226, 228, 232));
         FillRect(di->hDC, &di->rcItem, b);
         DeleteObject(b);
         b = CreateSolidBrush(RGB(150, 153, 160));
         FrameRect(di->hDC, &di->rcItem, b);
         DeleteObject(b);
         SetBkMode(di->hDC, TRANSPARENT);
-        SetTextColor(di->hDC, on ? RGB(255, 255, 255) : RGB(160, 162, 168));
+        SetTextColor(di->hDC, on ? RGB(255, 255, 255) : RGB(140, 142, 150));
         SelectObject(di->hDC, gDlgFont);
-        DrawTextW(di->hDC, n, 1, &di->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        if (di->itemState & ODS_FOCUS) { RECT r = di->rcItem; InflateRect(&r, -2, -2); DrawFocusRect(di->hDC, &r); }
+        DrawTextW(di->hDC, n, -1, &di->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (di->itemState & ODS_FOCUS) { RECT r = di->rcItem; InflateRect(&r, -3, -3); DrawFocusRect(di->hDC, &r); }
+        (void)i;
         return TRUE;
     }
     case WM_CLOSE:
@@ -1145,7 +1143,7 @@ static LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_DESTROY:
         if (gTest) { gTest = 0; if (gRing < 0) SoundStop(); }
-        if (gRep) { gRep = 0; Save(); }
+        gRep = 0;
         DeleteObject(gDlgFont);
         gDlg = NULL;
         return 0;
@@ -1153,8 +1151,8 @@ static LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-/* ---------- right-click menu: the clock under the cursor, then the shared items ---------- */
-enum { M_DATE = 100, M_ALARM, M_ADJ, M_NAME, M_SYNC, M_EXIT, M_PRESET };
+/* ---------- right-click menu: an alarm row, or the clock under the cursor plus the shared items ---------- */
+enum { M_DATE = 100, M_ADD, M_ADJ, M_NAME, M_SYNC, M_EXIT, M_ATOG, M_ADEL, M_PRESET };
 static wchar_t gPn[MAXP + 1][16];
 static int gPc[MAXP + 1];
 static int Presets(HMENU sub)   /* saved names and differences, then 無題; returns how many */
@@ -1184,11 +1182,28 @@ static void Menu(void)
     HMENU m = CreatePopupMenu(), sub = NULL;
     wchar_t s[160];
     POINT pt;
-    int cmd, c;
+    int cmd, c, ac, ak;
     GetCursorPos(&pt);
+    if (MiniAt(pt, &ac, &ak)) {   /* right-click on an alarm row */
+        SetForegroundWindow(gWnd);
+        AppendMenuW(m, MF_STRING, M_ATOG, gA[ac][ak].on ? L"一時的に無効にする" : L"有効にする");
+        AppendMenuW(m, MF_STRING, M_ADEL, L"削除");
+        cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, gWnd, NULL);
+        DestroyMenu(m);
+        if (cmd == M_ATOG) gA[ac][ak].on ^= 1;
+        else if (cmd == M_ADEL) {
+            if (gRing == ac) StopRing();
+            memmove(&gA[ac][ak], &gA[ac][ak + 1], (size_t)(gAN[ac] - ak - 1) * sizeof(Alarm));
+            gAN[ac]--;
+        } else return;
+        ArmAlarms();   /* re-enabling schedules the next occurrence of its time */
+        Save();
+        Relayout();
+        return;
+    }
     c = ClockAt(pt, 0);
     if (c >= 0) {
-        AppendMenuW(m, MF_STRING, M_ALARM, L"アラーム設定…");
+        AppendMenuW(m, MF_STRING | (gAN[c] < MAXA ? 0 : MF_GRAYED), M_ADD, L"アラームを追加…");
         if (c) {
             sub = CreatePopupMenu();
             AppendMenuW(m, MF_STRING | (gAdj ? MF_CHECKED : 0), M_ADJ, L"調整");
@@ -1209,7 +1224,7 @@ static void Menu(void)
     DestroyMenu(m);   /* also destroys the submenu */
     if (cmd == M_EXIT) PostMessageW(gWnd, WM_CLOSE, 0, 0);
     else if (cmd == M_SYNC) StartSync();
-    else if (cmd == M_ALARM) OpenDlg(1, c);
+    else if (cmd == M_ADD) OpenDlg(1, c);
     else if (cmd == M_NAME) OpenDlg(2, 1);
     else if (cmd == M_ADJ) { gAdj ^= 1; Relayout(); }
     else if (cmd == M_DATE) { gShowDate ^= 1; Save(); Relayout(); }
@@ -1225,11 +1240,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         ScreenToClient(h, &pt);
         return HitTest(pt.x, pt.y) >= 0 ? HTCLIENT : HTCAPTION;
     }
-    case WM_NCLBUTTONDBLCLK: {   /* double-click a clock: hide it; with one left, bring both back */
+    case WM_NCLBUTTONDBLCLK: {   /* double-click a clock: keep only it; with one shown, bring both back */
         POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         int c = ClockAt(pt, 1);
         if (c >= 0) {
-            if (gShow[0] && gShow[1]) gShow[c] = 0; else gShow[0] = gShow[1] = 1;
+            if (gShow[0] && gShow[1]) gShow[c ^ 1] = 0; else gShow[0] = gShow[1] = 1;
             Save();
             Relayout();
         }
@@ -1370,9 +1385,9 @@ static int Shot(const wchar_t *file, const wchar_t *what)
     gSynced = 1; gRtt = 14 * MS; gSyncMono = Mono();
     gS.cs = -235;
     lstrcpyW(gS.name, L"サーバー");
-    gA[0][0] = (Alarm){ 1, 7 * 60 + 30, 0x7F };
-    gA[0][1] = (Alarm){ 1, 12 * 60, 0x3E };
-    gA[1][0] = (Alarm){ 1, 12 * 60 + 35, 0 };
+    gA[0][0] = (Alarm){ 1, 7 * 60 + 30, 0x7F };       /* enabled */
+    gA[0][1] = (Alarm){ 0, 12 * 60, 0x3E };            /* disabled */
+    gA[1][0] = (Alarm){ 0, 12 * 60 + 35, 0 };          /* a once-alarm that has rung */
     gAN[0] = 2; gAN[1] = 1;
     if (!wcscmp(what, L"adjust")) { gAdj = 1; gAN[0] = gAN[1] = 0; }
     if (!wcscmp(what, L"nodate")) { gShowDate = 0; gS.name[0] = 0; gAN[0] = 1; gAN[1] = 0; }
