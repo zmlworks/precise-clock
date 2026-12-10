@@ -23,8 +23,11 @@ int cl_hms_to_cs(int neg, int h, int m, long long scs);
 long long cl_parse_cs(const wchar_t *s);                  /* "2.345" -> 235 (seconds text to hundredths, rounded; junk is ignored) */
 
 /* alarms: hm = minutes of day, days bit0 = Sunday .. bit6 = Saturday, 0 = once, 0x7F = every day */
-typedef struct { int on, hm, days; } Alarm;
+typedef struct { int on, hm, days, conv; } Alarm;   /* conv: converted by an offset change, shown green until it next rings */
 long long cl_days_from_civil(int y, int m, int d);       /* days since 1970-01-01 */
+/* The offset clock's offset moved by delta_cs: shift the alarm by the delta rounded to whole minutes, so it rings at the same
+   absolute moment (weekdays rotate when the day wraps). Returns the minutes applied; 0 leaves the alarm untouched. */
+int cl_alarm_shift(Alarm *a, int delta_cs);
 long long cl_alarm_next(const Alarm *a, long long wall);  /* next fire strictly after wall (local seconds since 1970) */
 void cl_days_label(wchar_t *s, size_t n, int days);       /* "一回" "毎日" "平日" "土日" "月水金" */
 int cl_day_bit(int k);                                    /* button k (0 = 月 .. 6 = 日) -> bit */

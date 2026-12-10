@@ -84,7 +84,7 @@ static void test_ntp(void)
 static void test_alarm(void)
 {
     long long thu = cl_days_from_civil(2026, 12, 10) * 86400;   /* Thursday 2026-12-10 00:00 */
-    Alarm a = { 1, 7 * 60 + 30, 0 };
+    Alarm a = { 1, 7 * 60 + 30, 0, 0 };
     wchar_t s[16];
     EQ(cl_days_from_civil(1970, 1, 1), 0);
     EQ(cl_days_from_civil(2000, 3, 1), 11017);
@@ -104,6 +104,22 @@ static void test_alarm(void)
     a.hm = 23 * 60 + 59; a.days = 1 << 6;                        /* Saturday 23:59 */
     EQ(cl_alarm_next(&a, thu), thu + 2 * 86400 + 86340);
     EQ(cl_day_bit(0), 2); EQ(cl_day_bit(6), 1);
+    {   /* an offset change moves the alarm by the delta in whole minutes, wrapping the day */
+        Alarm c = { 1, 7 * 60 + 30, 0x3E, 0 };       /* weekdays 7:30 */
+        EQ(cl_alarm_shift(&c, 2999), 0); EQ(c.hm, 450); EQ(c.conv, 0);           /* under half a minute: untouched */
+        EQ(cl_alarm_shift(&c, -2999), 0);
+        EQ(cl_alarm_shift(&c, 3000), 1); EQ(c.hm, 451); EQ(c.conv, 1);           /* half a minute rounds up */
+        c = (Alarm){ 1, 450, 0x3E, 0 };
+        EQ(cl_alarm_shift(&c, -3000), -1); EQ(c.hm, 449);                        /* ... and away from zero downwards */
+        c = (Alarm){ 1, 23 * 60 + 50, 0x3E, 0 };
+        EQ(cl_alarm_shift(&c, 15 * 6000), 15); EQ(c.hm, 5); EQ(c.days, 0x7C);   /* past midnight: Mon-Fri -> Tue-Sat */
+        c = (Alarm){ 1, 5, 0x3E, 0 };
+        EQ(cl_alarm_shift(&c, -10 * 6000), -10); EQ(c.hm, 23 * 60 + 55); EQ(c.days, 0x1F | 1);   /* before midnight: Sun-Thu */
+        c = (Alarm){ 1, 100, 0, 0 };                                              /* once: no weekdays to rotate */
+        EQ(cl_alarm_shift(&c, 3 * 3600 * 100), 180); EQ(c.hm, 280); EQ(c.days, 0);
+        c = (Alarm){ 1, 600, 0x7F, 0 };                                           /* every day stays every day */
+        EQ(cl_alarm_shift(&c, -30 * 3600 * 100), -1800); EQ(c.hm, 240); EQ(c.days, 0x7F);
+    }
     cl_days_label(s, 16, 0); SEQ(s, L"一回");
     cl_days_label(s, 16, 0x7F); SEQ(s, L"毎日");
     cl_days_label(s, 16, 0x3E); SEQ(s, L"平日");

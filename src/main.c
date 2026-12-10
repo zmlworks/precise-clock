@@ -21,7 +21,7 @@
 #define MS 10000LL              /* FILETIME ticks per ms */
 #define CS 100000LL             /* FILETIME ticks per 0.01 s */
 #define JUMP_LIMIT (50 * MS)    /* OS clock moved against the steady clock by more than this -> it was set */
-#define COMPACT_W 42            /* compact layout: month / indicators / day column */
+#define VERT_W 40               /* vertical date: month over day, the 24H / AM / PM legends between them */
 #define TD_W 37                  /* hour and minute digits */
 #define TD_H 62
 #define SD_W 19                  /* seconds digits */
@@ -43,7 +43,8 @@ static struct { int cs; wchar_t name[16]; } gS;   /* second clock: difference fr
 static Alarm gA[2][MAXA];
 static int gAN[2];                 /* alarms per clock */
 static long long gNext[2][MAXA];
-static int gShowDate = 1, gShowWeek = 1, gShowPie = 1, gH24, gCompact, gShow[2] = { 1, 1 }, gTop, gAdj, gRing = -1, gRingA, gTest;
+static int gShowDate = 1, gShowWeek = 1, gShowPie = 1, gH24, gVert, gShow[2] = { 1, 1 }, gTop, gAdj, gRing = -1, gRingA, gTest;
+static int gCsBase;   /* the offset the offset clock's alarms are written for */
 static int gHover = -1, gPress = -1, gSyncMin = 60;
 static float gScale = 1;
 static wchar_t gIni[MAX_PATH], gServer[128] = L"ntp.nict.jp";
@@ -117,12 +118,12 @@ static void Load(void)
     gShowWeek = IniInt(L"Clock", L"ShowWeek", 1);
     gShowPie = IniInt(L"Clock", L"ShowPie", 1);
     gH24 = IniInt(L"Clock", L"H24", 0);
-    gCompact = IniInt(L"Clock", L"Compact", 0);
+    gVert = IniInt(L"Clock", L"VerticalDate", 0);
     gShow[0] = IniInt(L"Clock", L"ShowPrecise", 1);
     gShow[1] = IniInt(L"Clock", L"ShowSecond", 1);
     if (!gShow[0] && !gShow[1]) gShow[0] = gShow[1] = 1;
     gTop = IniInt(L"Clock", L"Topmost", 0);
-    gS.cs = IniInt(L"Second", L"Centis", 0);
+    gS.cs = gCsBase = IniInt(L"Second", L"Centis", 0);
     GetPrivateProfileStringW(L"Second", L"Name", L"", gS.name, 16, gIni);
     for (i = 0; i < 2; i++) {
         gAN[i] = IniInt(AS[i], L"Count", 0);
@@ -135,6 +136,7 @@ static void Load(void)
             gA[i][k].hm = (t / 100 % 24) * 60 + t % 100 % 60;
             swprintf(key, 16, L"On%d", k + 1); gA[i][k].on = IniInt(AS[i], key, 1) != 0;
             swprintf(key, 16, L"Days%d", k + 1); gA[i][k].days = IniInt(AS[i], key, 0x7F) & 0x7F;
+            swprintf(key, 16, L"Conv%d", k + 1); gA[i][k].conv = IniInt(AS[i], key, 0) != 0;
         }
     }
 }
@@ -155,7 +157,7 @@ static void Save(void)
     IniPut(L"Clock", L"ShowWeek", gShowWeek);
     IniPut(L"Clock", L"ShowPie", gShowPie);
     IniPut(L"Clock", L"H24", gH24);
-    IniPut(L"Clock", L"Compact", gCompact);
+    IniPut(L"Clock", L"VerticalDate", gVert);
     IniPut(L"Clock", L"ShowPrecise", gShow[0]);
     IniPut(L"Clock", L"ShowSecond", gShow[1]);
     IniPut(L"Clock", L"Topmost", gTop);
@@ -169,6 +171,7 @@ static void Save(void)
             swprintf(key, 16, L"On%d", k + 1); IniPut(AS[i], key, gA[i][k].on);
             swprintf(key, 16, L"Time%d", k + 1); IniPut(AS[i], key, gA[i][k].hm / 60 * 100 + gA[i][k].hm % 60);
             swprintf(key, 16, L"Days%d", k + 1); IniPut(AS[i], key, gA[i][k].days);
+            swprintf(key, 16, L"Conv%d", k + 1); IniPut(AS[i], key, gA[i][k].conv);
         }
     }
 }
@@ -239,6 +242,12 @@ static void StopRing(void)
     FlashWindowEx(&fi);
     Relayout();   /* a finished once-alarm row disappears */
 }
+static void ConvertAlarms(void)   /* the offset moved: the offset clock's alarms keep their absolute moment (rounded to the minute) */
+{
+    int k;
+    for (k = 0; k < gAN[1]; k++) cl_alarm_shift(&gA[1][k], gS.cs - gCsBase);
+    gCsBase = gS.cs;
+}
 static void ArmAlarms(void)
 {
     SYSTEMTIME t;
@@ -258,7 +267,7 @@ static int CheckAlarm(int i, long long now)   /* returns 1 when one fired (the a
     for (k = 0; k < gAN[i]; k++) {
         Alarm *a = &gA[i][k];
         if (!a->on || gNext[i][k] < 0 || w < gNext[i][k]) continue;
-        if (w - gNext[i][k] < 300) Ring(i, k);     /* woke from sleep long after: skip quietly */
+        if (w - gNext[i][k] < 300) { Ring(i, k); a->conv = 0; Save(); }     /* woke from sleep long after: skip quietly */
         if (!a->days) { a->on = 0; Save(); }
         gNext[i][k] = cl_alarm_next(a, w);
         fired = 1;
@@ -516,6 +525,39 @@ static void FillGradRect(GpGraphics *g, RF r, ARGB top, ARGB bot)
     GdipFillRectangle(g, (GpBrush *)b, r.x, r.y, r.w, r.h);
     GdipDeleteBrush((GpBrush *)b);
 }
+static void Shade(GpGraphics *g, RF r, float x0, float y0, float x1, float y1, ARGB a, ARGB b)   /* a gradient strip */
+{
+    GpLineGradient *br;
+    GpPointF p0 = { x0, y0 }, p1 = { x1, y1 };
+    GdipCreateLineBrush(&p0, &p1, a, b, WrapModeTileFlipXY, &br);
+    GdipFillRectangle(g, (GpBrush *)br, r.x, r.y, r.w, r.h);
+    GdipDeleteBrush((GpBrush *)br);
+}
+/* a desk-clock LCD frame: raised rim lit from above, a recessed step, the glass with an inner shadow top and left
+   and a faint highlight bottom and right. Drawn once into the case bitmap. */
+static void Bezel(GpGraphics *g, RF r, int i)
+{
+    const ARGB hi = i ? ARGB(255, 255, 226, 186) : ARGB(255, 104, 106, 112), lo = i ? ARGB(255, 208, 144, 86) : ARGB(255, 20, 21, 24);
+    RF in = { r.x + 2.5f, r.y + 2.5f, r.w - 5, r.h - 5 }, p = { r.x + 5, r.y + 5, r.w - 10, r.h - 10 };
+    GpPath *glass = RRect(p, 4);
+    GpPen *pen;
+    FillRRc(g, (RF){ r.x, r.y + 1.5f, r.w, r.h }, 8, ARGB(80, 0, 0, 0));   /* shadow on the case */
+    FillGrad(g, r, 8, hi, lo);                                              /* raised rim */
+    FillGrad(g, in, 6, lo, hi);                                             /* the step down to the glass, lit the other way */
+    GdipCreatePen1(ARGB(150, 0, 0, 0), 1, UnitWorld, &pen);
+    GdipDrawLine(g, pen, p.x + 3, p.y - 0.5f, p.x + p.w - 3, p.y - 0.5f);   /* edge of the recess: dark above, light below */
+    GdipSetPenColor(pen, ARGB(110, 255, 255, 255));
+    GdipDrawLine(g, pen, p.x + 3, p.y + p.h + 0.5f, p.x + p.w - 3, p.y + p.h + 0.5f);
+    GdipDeletePen(pen);
+    FillRRc(g, p, 4, LCD_BG);
+    GdipSetClipPath(g, glass, CombineModeReplace);
+    Shade(g, (RF){ p.x, p.y, p.w, 8 }, 0, p.y, 0, p.y + 8, ARGB(110, 0, 0, 0), ARGB(0, 0, 0, 0));
+    Shade(g, (RF){ p.x, p.y, 6, p.h }, p.x, 0, p.x + 6, 0, ARGB(70, 0, 0, 0), ARGB(0, 0, 0, 0));
+    Shade(g, (RF){ p.x, p.y + p.h - 3, p.w, 3 }, 0, p.y + p.h, 0, p.y + p.h - 3, ARGB(46, 255, 255, 255), ARGB(0, 255, 255, 255));
+    Shade(g, (RF){ p.x + p.w - 3, p.y, 3, p.h }, p.x + p.w, 0, p.x + p.w - 3, 0, ARGB(30, 255, 255, 255), ARGB(0, 255, 255, 255));
+    GdipResetClip(g);
+    GdipDeletePath(glass);
+}
 static void MakeCase(void)
 {
     BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), gBw, -gBh, 1, 32 } };
@@ -548,6 +590,11 @@ static void MakeCase(void)
             *px = (*px & ~(255u << c)) | (unsigned)(x < 0 ? 0 : x > 255 ? 255 : x) << c;
         }
     }
+    GdipGetImageGraphicsContext((GpImage *)gCase, &g);   /* the LCD frames go on after the flakes, so the glass stays clean */
+    GdipScaleWorldTransform(g, gScale, gScale, MatrixOrderPrepend);
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    for (n = 0; n < 2; n++) if (gLcd[n].w > 0) Bezel(g, gLcd[n], n);
+    GdipDeleteGraphics(g);
 }
 static void DrawCase(GpGraphics *g)
 {
@@ -591,56 +638,66 @@ static void DrawSecs(GpGraphics *g, int i, int sec)   /* seconds: smaller digits
     GdipDeleteBrush((GpBrush *)off);
 }
 
-/* block widths: left of the divider (date or compact column, with its gap) and the time */
-static float DateW(void) { return NarrowW(3.8f) + 2 + 16 + 12 + 17 + 16 + 13 + (gShowWeek ? 31 : 0); }
-static float LeftW(void) { return gCompact ? COMPACT_W + 24 : gShowDate ? DateW() + 24 : 0; }
+/* block widths: the date (month, day, then a column for the AM/PM or 24H legend above the weekday) or the vertical date, and the time.
+   The divider sits 4 px from both sides. */
+static float ColW(void) { return gShowWeek ? 31 : 21; }
+static float DateW(void) { return NarrowW(3.8f) + 2 + 16 + 12 + 17 + 16 + 9 + 3 + ColW(); }
+static float LeftW(void) { return gVert ? VERT_W + 9 : gShowDate ? DateW() + 9 : 0; }
 static float TimeW(void) { return (gH24 ? TD_W : NarrowW(8.5f)) + 140; }
 static void Legend(GpGraphics *g, const wchar_t *s, RF r, float size, int lit)   /* a printed LCD legend: lit or unlit */
 {
     Text(g, s, r, size, lit ? LCD_INK : FADE(LCD_INK, 60), 1, 0);
 }
-static void DrawClock(GpGraphics *g, int i)
+static void DrawClock(GpGraphics *g, int i)   /* the bezel and glass are in the cached case bitmap */
 {
     RF r = gLcd[i], p = { r.x + 5, r.y + 5, r.w - 10, r.h - 10 };
     SYSTEMTIME t;
     GpSolidFill *on, *off;
     int ok = ClockLocal(i, gNow, &t), hh;
     float x = p.x + 8, y = p.y + 9, base = y + TD_H, tx = x + LeftW();
-    FillRRc(g, r, 8, i ? BEZEL1 : BEZEL0);
-    FillRRc(g, p, 4, LCD_BG);
     GdipCreateSolidFill(LCD_INK, &on);
     GdipCreateSolidFill(LCD_OFF, &off);
     if (!ok) t = (SYSTEMTIME){ 0 };
     hh = gH24 ? t.wHour : (t.wHour + 11) % 12 + 1;
-    if (gCompact || gShowDate) {   /* a divider in the lit colour, then the date block */
-        const int c = gCompact;
-        const float dw = c ? 11 : 15, dh = c ? 21 : 31, th = c ? 2.8f : 3.8f, my = c ? y : base - dh, dy = base - dh;
+    if (gVert || gShowDate) {   /* the date block, then a divider in the lit colour */
+        const int c = gVert;
+        const float dw = c ? 14 : 15, dh = c ? 25 : 31, th = c ? 3.5f : 3.8f, my = c ? y : base - dh, dy = base - dh;
         GpPen *pen;
         float mx = x;
-        One(g, (GpBrush *)on, (GpBrush *)off, t.wMonth >= 10, mx, my, dh, th); mx += NarrowW(th) + (c ? 1.5f : 2);   /* month tens: blank or 1 */
+        if (c) mx += dw - NarrowW(th);   /* vertical: the month's narrow 1 ends where the day's tens digit does, so the ones digits line up */
+        One(g, (GpBrush *)on, (GpBrush *)off, t.wMonth >= 10, mx, my, dh, th); mx = c ? x + dw + 1.5f : mx + NarrowW(th) + 2;   /* month tens: blank or 1 */
         Digit(g, (GpBrush *)on, (GpBrush *)off, t.wMonth % 10, mx, my, dw, dh, th); mx += dw + 1;
         Text(g, L"月", (RF){ mx, my + dh - 10, 9, 10 }, 7, LCD_INK, 1, 0);
-        mx = c ? x : mx + 12;   /* compact: the day goes under the month; otherwise it follows */
+        mx = c ? x : mx + 12;   /* vertical: the day goes under the month; otherwise it follows */
         Digit(g, (GpBrush *)on, (GpBrush *)off, t.wDay >= 10 ? t.wDay / 10 : -1, mx, dy, dw, dh, th); mx += dw + (c ? 1.5f : 2);
         Digit(g, (GpBrush *)on, (GpBrush *)off, t.wDay % 10, mx, dy, dw, dh, th); mx += dw + 1;
         Text(g, L"日", (RF){ mx, dy + dh - 10, 9, 10 }, 7, LCD_INK, 1, 0);
         if (c) {   /* 24H AM PM between month and day */
-            RF q = { x, y + dh, 16, dy - y - dh };
+            RF q = { x, y + dh, 15, dy - y - dh };
             Legend(g, L"24H", q, 7, gH24);
-            q.x += 16; q.w = 13;
+            q.x += 15; q.w = 12.5f;
             Legend(g, L"AM", q, 7, !gH24 && t.wHour < 12);
-            q.x += 13;
+            q.x += 12.5f;
             Legend(g, L"PM", q, 7, !gH24 && t.wHour >= 12);
-        } else if (gShowWeek) Kanji(g, (GpBrush *)on, (GpBrush *)off, (t.wDayOfWeek + 6) % 7, x + DateW() - 31, dy, dh);
+        } else {   /* the legend sits above the weekday */
+            RF q = { x + DateW() - ColW(), y + 2, ColW(), 14 };
+            if (gH24) { q.y += 7; Legend(g, L"24H", q, 9.5f, 1); }
+            else {
+                Legend(g, L"AM", q, 9.5f, t.wHour < 12);
+                q.y += 14;
+                Legend(g, L"PM", q, 9.5f, t.wHour >= 12);
+            }
+            if (gShowWeek) Kanji(g, (GpBrush *)on, (GpBrush *)off, (t.wDayOfWeek + 6) % 7, x + DateW() - ColW(), dy, dh);
+        }
         GdipCreatePen1(LCD_INK, 1.3f, UnitWorld, &pen);
-        GdipDrawLine(g, pen, tx - 12, p.y + 12, tx - 12, p.y + p.h - 12);
+        GdipDrawLine(g, pen, tx - 4.5f, p.y + 12, tx - 4.5f, p.y + p.h - 12);
         GdipDeletePen(pen);
     }
     if (i == 0) RadioMark(g, p.x + p.w - 30, p.y + 4, Health());
     x = HourMin(g, (GpBrush *)on, (GpBrush *)off, ok ? hh : 0, ok ? t.wMinute : 0, tx, y, TD_W, TD_H, 8.5f, 5, 14, !gH24);
     gSecR[i] = (RF){ x + 8, base - SD_H - 1, 47, SD_H + 2 };
     DrawSecs(g, i, t.wSecond);
-    if (!gH24 && !gCompact) {   /* AM / PM above the seconds */
+    if (!gH24 && !gVert && !gShowDate) {   /* no date block to carry the AM / PM legend */
         Legend(g, L"AM", (RF){ x + 8, y + 2, 22, 14 }, 9.5f, t.wHour < 12);
         Legend(g, L"PM", (RF){ x + 30, y + 2, 22, 14 }, 9.5f, t.wHour >= 12);
     }
@@ -665,7 +722,8 @@ static void DrawMini(GpGraphics *g, int i, int k)   /* a disabled alarm: faded f
     float x;
     int d;
     if (r.w <= 0) return;
-    FillRRc(g, r, 5, a->on ? bz : FADE(bz, 70));
+    if (a->conv) bz = ARGB(255, 58, 168, 86);   /* converted by an offset change: green until it rings */
+    FillRRc(g, r, 5, a->on ? bz : FADE(bz, a->conv ? 110 : 70));
     FillRRc(g, p, 3, LCD_BG);
     if (gRing == i && gRingA == k && (gNow / (500 * MS)) % 2) return;      /* blink while ringing */
     GdipCreateSolidFill(ink, &on);
@@ -766,9 +824,8 @@ static void DrawAll(GpGraphics *g)
         else lstrcpyW(s, d);
         Text(g, s, (RF){ gLcd[1].x + 6, gLcd[1].y - 26, gLcd[1].w - 12, 25 }, 15.5f, TXT, 0, 0);
     }
-    for (i = 0; i < 2; i++) if (Visible(i)) {
-        DrawClock(g, i);
-        DrawPie(g, i, 1);
+    for (i = 0; i < 2; i++) {
+        if (Visible(i)) { DrawClock(g, i); DrawPie(g, i, 1); }
         for (k = 0; k < gAN[i]; k++) DrawMini(g, i, k);
     }
     for (i = 0; i < B_COUNT; i++) if (gBtn[i].w > 0) { if (i <= B_CLOSE) DrawSysBtn(g, i); else DrawBtn(g, i); }
@@ -787,17 +844,19 @@ static void Layout(void)
     for (i = 0; i < 2; i++) {
         float y0 = y, mx = 10;
         int any = 0;
-        if (!Visible(i)) { gLcd[i] = gPie[i] = gReg[i] = (RF){ 0 }; continue; }
-        if (i) y += 26;   /* title row: name and difference */
-        gLcd[i] = (RF){ 10, y, gW - 20, 90 };
-        y += 94;
+        gLcd[i] = gPie[i] = (RF){ 0 };   /* a hidden clock keeps its alarm rows */
+        if (Visible(i)) {
+            if (i) y += 26;   /* title row: name and difference */
+            gLcd[i] = (RF){ 10, y, gW - 20, 90 };
+            y += 94;
+        }
         for (k = 0; k < gAN[i]; k++) {   /* enabled alarms, as many per row as fit */
             if (mx + 170 > gW - 10) { mx = 10; y += 28; }
             gMini[i][k] = (RF){ mx, y, 170, 24 };
             mx += 174; any = 1;
         }
         if (any) y += 28;
-        if (i && gAdj) {   /* adjust panel: +1/-1 | SET | +0.1/-0.1 | OK */
+        if (i && gAdj && Visible(i)) {   /* adjust panel: +1/-1 | SET | +0.1/-0.1 | OK */
             float x = 10 + (gW - 20 - 272) / 2;
             gBtn[B_P1S] = (RF){ x, y, 64, 24 };
             gBtn[B_M1S] = (RF){ x, y + 28, 64, 24 };
@@ -852,7 +911,7 @@ static void RedrawParts(const int *lv)
     for (i = 0; i < 2; i++) {
         SYSTEMTIME t;
         int whole = lv[i] == 3 || (lv[i] == 2 && (!ClockLocal(i, gNow, &t) || t.wSecond == 0 || gRing == i));
-        if (!Visible(i) || !lv[i]) continue;
+        if (!lv[i]) continue;
         if (whole) {
             int k;
             for (k = -1; k < MAXA; k++) {   /* repaint the case under each panel first so the rounded edges stay clean */
@@ -862,10 +921,9 @@ static void RedrawParts(const int *lv)
                 DrawCase(g);
             }
             GdipResetClip(g);
-            DrawClock(g, i);
-            Invalidate(gLcd[i]);
+            if (gLcd[i].w > 0) { DrawClock(g, i); Invalidate(gLcd[i]); }
             for (k = 0; k < MAXA; k++) if (gMini[i][k].w > 0) { DrawMini(g, i, k); Invalidate(gMini[i][k]); }
-        } else if (lv[i] == 2) {
+        } else if (lv[i] == 2) {   /* no glass fill: the cached panel (with its inner shadow) is not touched except where the digits are */
             GpSolidFill *bg;
             RF r = gSecR[i];
             GdipCreateSolidFill(LCD_BG, &bg);
@@ -895,10 +953,10 @@ static void Relayout(void)
         SelectObject(gMdc, gBmp);
         GdipCreateBitmapFromScan0(w, h, w * 4, PixelFormat32bppPARGB, (BYTE *)bits, &gBm);
         gBw = w; gBh = h;
-        MakeCase();
         GetWindowRect(gWnd, &wr);
         SetWindowPos(gWnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    MakeCase();   /* the frames follow the layout */
     RedrawAll();
 }
 
@@ -913,9 +971,9 @@ static void Tick(void)
     for (i = 0; i < 2; i++) {
         long long t = ClockFt(i, gNow), sec = t / CL_TICK;
         int step = (int)(t / (100 * MS) % 10);
-        if (!Visible(i)) continue;
-        if (sec != gLastSec[i]) { gLastSec[i] = sec; relay |= CheckAlarm(i, gNow); lv[i] = 2; }
-        else if (step != gLastStep[i]) lv[i] = gRing == i && step % 5 == 0 ? 3 : gShowPie;   /* the ringing row blinks at 0.5 s */
+        int vis = Visible(i);   /* a hidden clock still runs its alarms; only a ringing row blinks */
+        if (sec != gLastSec[i]) { gLastSec[i] = sec; relay |= CheckAlarm(i, gNow); lv[i] = gRing == i ? 3 : vis ? 2 : 0; }
+        else if (step != gLastStep[i]) lv[i] = gRing == i && step % 5 == 0 ? 3 : vis ? gShowPie : 0;   /* the ringing row blinks at 0.5 s */
         gLastStep[i] = step;
         if (i && CL_TICK - t % CL_TICK < next) next = CL_TICK - t % CL_TICK;   /* only its own second digit needs an exact moment */
     }
@@ -931,7 +989,7 @@ static void SetOffset(int cs)   /* applies at once; saved by OK */
 static void Press(int id)   /* acts on button down (SET needs the exact moment) */
 {
     static const int step[5] = { 100, -100, 0, 10, -10 };   /* B_P1S .. B_M01 */
-    if (id == B_OK) { gAdj = 0; SavePreset(); Relayout(); }
+    if (id == B_OK) { gAdj = 0; ConvertAlarms(); ArmAlarms(); SavePreset(); Relayout(); }
     else SetOffset(id == B_SET ? cl_set_offset_cs(PreciseFt() / MS) : gS.cs + step[id - B_P1S]);
 }
 static void Topmost(void)
@@ -970,7 +1028,7 @@ static int MiniAt(POINT sp, int *clk, int *k)   /* an alarm row under a screen p
     for (i = 0; i < 2; i++)
         for (n = 0; n < gAN[i]; n++) {
             RF r = gMini[i][n];
-            if (Visible(i) && r.w > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) { *clk = i; *k = n; return 1; }
+            if (r.w > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) { *clk = i; *k = n; return 1; }
         }
     return 0;
 }
@@ -1122,6 +1180,7 @@ static void ApplyOffset(void)
     GetDlgItemTextW(gDlg, D_OS, b, 40);
     gS.cs = cl_hms_to_cs(IsDlgButtonChecked(gDlg, D_NEG), (int)GetDlgItemInt(gDlg, D_OH, NULL, FALSE),
                          (int)GetDlgItemInt(gDlg, D_OM, NULL, FALSE), cl_parse_cs(b));
+    ConvertAlarms();
     ArmAlarms();
     SavePreset();
     Relayout();
@@ -1199,7 +1258,7 @@ static LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 /* ---------- right-click menu: an alarm row, or the clock under the cursor plus the shared items ---------- */
-enum { M_DATE = 100, M_ADD, M_ADJ, M_NAME, M_SYNC, M_EXIT, M_ATOG, M_ADEL, M_VWEEK, M_VPIE, M_V24, M_VCOMPACT, M_PRESET };
+enum { M_DATE = 100, M_ADD, M_ADJ, M_NAME, M_SYNC, M_EXIT, M_ATOG, M_ADEL, M_VWEEK, M_VPIE, M_V24, M_VVERT, M_PRESET };
 static wchar_t gPn[MAXP + 1][16];
 static int gPc[MAXP + 1];
 static int Presets(HMENU sub)   /* saved names and differences, then 無題; returns how many */
@@ -1263,11 +1322,11 @@ static void Menu(void)
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     }
     view = CreatePopupMenu();
-    AppendMenuW(view, MF_STRING | (gShowDate ? MF_CHECKED : 0) | (gCompact ? MF_GRAYED : 0), M_DATE, L"月日を表示");
-    AppendMenuW(view, MF_STRING | (gShowWeek ? MF_CHECKED : 0) | (gCompact || !gShowDate ? MF_GRAYED : 0), M_VWEEK, L"曜日を表示");
+    AppendMenuW(view, MF_STRING | (gShowDate ? MF_CHECKED : 0) | (gVert ? MF_GRAYED : 0), M_DATE, L"月日を表示");
+    AppendMenuW(view, MF_STRING | (gShowWeek ? MF_CHECKED : 0) | (gVert || !gShowDate ? MF_GRAYED : 0), M_VWEEK, L"曜日を表示");
     AppendMenuW(view, MF_STRING | (gShowPie ? MF_CHECKED : 0), M_VPIE, L"円グラフを表示");
     AppendMenuW(view, MF_STRING | (gH24 ? MF_CHECKED : 0), M_V24, L"24時間表示（オフ：AM/PM）");
-    AppendMenuW(view, MF_STRING | (gCompact ? MF_CHECKED : 0), M_VCOMPACT, L"コンパクト表示");
+    AppendMenuW(view, MF_STRING | (gVert ? MF_CHECKED : 0), M_VVERT, L"日付を縦に表示");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)view, L"表示設定");
     AppendMenuW(m, MF_STRING | (gBusy ? MF_GRAYED : 0), M_SYNC, L"今すぐ時刻を合わせる");
     if (gSynced) swprintf(s, 160, L"%ls: %lld分前  PCとの差 %+.3f秒  往復 %lldms", gServer, (Mono() - gSyncMono) / CL_TICK / 60, gOff / (double)CL_TICK, gRtt / MS);
@@ -1283,17 +1342,17 @@ static void Menu(void)
     else if (cmd == M_ADD) OpenDlg(1, c);
     else if (cmd == M_NAME) OpenDlg(2, 1);
     else if (cmd == M_ADJ) { gAdj ^= 1; Relayout(); }
-    else if (cmd >= M_DATE && cmd <= M_PRESET) {
+    else if (cmd >= M_DATE && cmd < M_PRESET) {
         if (cmd == M_DATE) gShowDate ^= 1;
         else if (cmd == M_VWEEK) gShowWeek ^= 1;
         else if (cmd == M_VPIE) gShowPie ^= 1;
         else if (cmd == M_V24) gH24 ^= 1;
-        else if (cmd == M_VCOMPACT) gCompact ^= 1;
+        else if (cmd == M_VVERT) gVert ^= 1;
         else return;
         Save();
         Relayout();
     }
-    else if (cmd >= M_PRESET) { lstrcpyW(gS.name, gPn[cmd - M_PRESET]); gS.cs = gPc[cmd - M_PRESET]; ArmAlarms(); Save(); Relayout(); }
+    else if (cmd >= M_PRESET) { lstrcpyW(gS.name, gPn[cmd - M_PRESET]); gS.cs = gPc[cmd - M_PRESET]; ConvertAlarms(); ArmAlarms(); Save(); Relayout(); }
 }
 
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -1453,12 +1512,15 @@ static int Shot(const wchar_t *file, const wchar_t *what)
     gA[0][0] = (Alarm){ 1, 7 * 60 + 30, 0x7F };       /* enabled */
     gA[0][1] = (Alarm){ 0, 12 * 60, 0x3E };            /* disabled */
     gA[1][0] = (Alarm){ 0, 12 * 60 + 35, 0 };          /* a once-alarm that has rung */
-    gAN[0] = 2; gAN[1] = 1;
+    gA[1][1] = (Alarm){ 1, 18 * 60 + 20, 0x1F, 1 };    /* converted by an offset change: green */
+    gA[1][2] = (Alarm){ 0, 7 * 60 + 5, 0x3E, 1 };      /* converted and disabled */
+    gAN[0] = 2; gAN[1] = 3;
     if (!wcscmp(what, L"adjust")) { gAdj = 1; gAN[0] = gAN[1] = 0; }
     if (!wcscmp(what, L"h24")) gH24 = 1;
-    if (!wcscmp(what, L"compact")) { gCompact = 1; gAN[0] = 1; gAN[1] = 0; }
+    if (!wcscmp(what, L"vertical")) { gVert = 1; gAN[0] = 1; gAN[1] = 0; }
     if (!wcscmp(what, L"nopie")) { gShowPie = 0; gShowWeek = 0; }
-    if (!wcscmp(what, L"single")) { gShow[1] = 0; gSynced = 0; gA[0][0] = (Alarm){ 1, 6 * 60 + 45, 0 }; gAN[0] = 1; }
+    if (!wcscmp(what, L"hidden")) gShow[1] = 0;   /* the offset clock hidden, its alarm rows stay */
+    if (!wcscmp(what, L"single")) { gShow[0] = 0; gSynced = 0; }
     gScale = 2;
     Layout();
     gBw = (int)ceilf(gW * 2); gBh = (int)ceilf(gH * 2);

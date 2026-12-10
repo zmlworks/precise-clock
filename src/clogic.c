@@ -95,6 +95,18 @@ long long cl_days_from_civil(int y, int m, int d)   /* H. Hinnant's algorithm */
     doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return era * 146097 + doe - 719468;
 }
+int cl_alarm_shift(Alarm *a, int delta_cs)
+{
+    int mins = delta_cs >= 0 ? (delta_cs + 3000) / 6000 : -((-delta_cs + 3000) / 6000), t = a->hm + mins, d = t / 1440, k, nd = 0;
+    if (!mins) return 0;
+    if (t % 1440 < 0) d--;
+    a->hm = ((t % 1440) + 1440) % 1440;
+    d = ((d % 7) + 7) % 7;
+    if (a->days) for (k = 0; k < 7; k++) if (a->days >> k & 1) nd |= 1 << (k + d) % 7;
+    if (a->days) a->days = nd;
+    a->conv = 1;
+    return mins;
+}
 long long cl_alarm_next(const Alarm *a, long long wall)
 {
     long long day = wall / 86400, t;
