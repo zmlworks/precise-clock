@@ -13,15 +13,17 @@ Windows 用の 7 セグメント液晶風デスククロックです。起動時
 
 上から次の順に並びます。ウィンドウは銀色で、枠がまだらに光ります（ラメの絵は大きさが変わったときだけ描き直します）。
 
-1. **精確な時計**：月日・曜日、区切り線、時:分（液晶の枠いっぱいの大きさ）、秒（小さめ）、秒未満の円グラフ、電波マーク
-2. 精確な時計のアラーム（有効・無効にかかわらず全部、横に詰めて表示。無効なものは枠ごと薄く表示）
+1. **精確な時計**：月日・曜日、区切り線、時:分（液晶の枠いっぱいの大きさ）、AM/PM、秒（小さめ）、秒未満の円グラフ、電波マーク
+2. 精確な時計のアラーム（有効・無効にかかわらず全部、横に詰めて表示。無効なものは枠だけ薄くし、ベルのマークを消します。文字はほぼそのままです）
 3. 2つめの時計の名前と差（枠の上に、見出しのように少し大きめに表示）
 4. **2つめの時計**（薄オレンジの枠）：精確な時計との差を足した時計
 5. 2つめの時計のアラーム
 6. 調整パネル（右クリック →「調整」で出したときだけ）
 
 - **円グラフ**：秒の右下の小さな円です。0.1 秒ごとに 36° ずつ塗りつぶされ、秒が変わると空に戻ります。まだ塗られていない部分も液晶のように薄く見えます。
-- **日付**：時刻の左に「12月10日木」のように、時刻の半分ほどの高さで下を揃えて表示します（「月」「日」はごく小さく、曜日は 9×9 マスのドット液晶で描いています）。右クリックの「月日・曜日を表示」で全部の時計をまとめて出し入れでき、隠すとウィンドウが狭くなります。
+- **日付**：時刻の左に「12月10日木」のように、時刻の半分ほどの高さで下を揃えて表示します（「月」「日」はごく小さく、曜日は 9×9 マスのドット液晶で描いています）。右クリックの「表示設定」で全部の時計をまとめて出し入れでき、隠すとウィンドウが狭くなります。月の十の位は 0 か 1 しかないので、細い「1」（2 セグメント）で描いて幅を節約しています。区切り線は点灯したセグメントと同じ濃い色です。
+- **AM/PM と 24H**：既定は AM/PM 表示です。十の位は空か 1 なので細い「1」で描き、ウィンドウを狭くしています。小さな液晶風の「AM」「PM」が秒の上に出ます（点灯しているほうが濃く表示されます）。24 時間表示にもできます。
+- **コンパクト表示**：曜日なしで、月と日を縦に並べ、その間に「24H」「AM」「PM」を小さな液晶表示として横に並べます（今使っているものが点灯）。ウィンドウはいちばん狭くなります。
 - **電波マーク**：塔と電波が点灯 = 同期は正常（最後の同期が「同期間隔 × 2 + 10 分」以内で、往復時間が 200 ms 以下）。塔だけ点灯 = 同期が古いか往復時間が長い。全部薄い = まだ一度も同期できていない。
 - **ダブルクリック**：2つ表示しているときは、ダブルクリックした時計だけを残して、もう一方を隠します。1 つだけのときにダブルクリックすると、両方に戻ります。
 - 何もないところをドラッグすると、ウィンドウを動かせます。右上の画鋲で「常に手前に表示」を切り替えます。
@@ -30,11 +32,11 @@ Windows 用の 7 セグメント液晶風デスククロックです。起動時
 
 ![右クリックメニューとアラームのダイアログ](docs/menus.png)
 
-- `アラームを追加…`：その時計にアラームを追加するダイアログを開きます（8 個まで）。
-- `調整`（2つめの時計だけ）：調整パネルを出し入れします。
+- `調整`（2つめの時計だけ。いちばん上で、すぐ下に区切り線があります）：調整パネルを出し入れします。
+- `アラームを追加…`：その時計にアラームを追加するダイアログを、メイン画面の右側に開きます（8 個まで。画面の端ではモニターの作業領域に収めます）。
 - `名前と差の設定…`（2つめの時計だけ）：名前と、精確な時計との差を入力します。
 - `プリセット`（2つめの時計だけ）：保存した名前と差を選ぶと、そのまま切り替わります。
-- `月日・曜日を表示`
+- `表示設定`（すべての時計に共通。ini に保存します）：`月日を表示` / `曜日を表示` / `円グラフを表示` / `24時間表示`（オフ = AM/PM） / `コンパクト表示`
 - `今すぐ時刻を合わせる`
 - 同期の状態（サーバー名・前回の同期からの時間・PC の時計との差・往復時間。選べません）
 - `終了`
@@ -67,8 +69,8 @@ Windows 用の 7 セグメント液晶風デスククロックです。起動時
 
 それぞれの時計に 8 個まで追加できます。2つめの時計のアラームは、2つめの時計の表示に合わせて鳴ります。
 
-- **追加**：時計を右クリック →「アラームを追加…」。大きなセグメント表示の時刻の下に、時・分の `−` `+`（押し続けると最初はゆっくり、だんだん速く進みます）、`一回`（曜日を全部オフ）、`毎日`（曜日を全部オン）、曜日のスイッチ（暗い = オン、薄い = オフ）があります。`TEST` は押している間だけ鳴ります。`追加` で時計の下に加わります。
-- **表示**：アラームは有効・無効にかかわらず、時刻と曜日をセグメント表示で時計の下に常に見せます。無効なアラームは枠ごと薄くなります。
+- **追加**：時計を右クリック →「アラームを追加…」。大きなセグメント表示の時刻の下に、時・分の `−` `+`（押し続けると最初はゆっくり、だんだん速く進みます）、`一回`（曜日を全部オフ）、`毎日`（曜日を全部オン。この 2 つのボタンは中央に並びます）、曜日のスイッチ（暗い = オン、薄い = オフ）があります。ダイアログの背景はベージュです。アラームの時刻は 24 時間表記のままです。`TEST` は押している間だけ鳴ります。`追加` で時計の下に加わります。
+- **表示**：アラームは有効・無効にかかわらず、時刻と曜日をセグメント表示で時計の下に常に見せます。無効なアラームはベルのマークが消え、枠だけが薄くなります（文字はほとんどそのままで読めます）。
 - **削除・無効**：時計の下のアラームを右クリックすると、`一時的に無効にする`（無効のときは `有効にする`）と `削除` が選べます。
 - **一回のアラーム**：鳴ったあとも残り、無効（薄い表示）になります。`有効にする` で、その時刻の次の機会にまた鳴ります。
 - 鳴っている間は、ウィンドウのどこかをクリックすると止まります。5 分で自動的に止まります。
@@ -88,7 +90,8 @@ Windows 用の 7 セグメント液晶風デスククロックです。起動時
 |---|---|
 | `[Clock] Server` | 時刻サーバー（既定 `ntp.nict.jp`） |
 | `[Clock] SyncMinutes` | 同期の間隔（分、既定 60、最小 10） |
-| `[Clock] ShowDate` / `ShowPrecise` / `ShowSecond` / `Topmost` / `X` / `Y` | 表示の状態と位置 |
+| `[Clock] ShowDate` / `ShowWeek` / `ShowPie` / `H24`（1 = 24 時間、既定 0 = AM/PM） / `Compact` | 表示設定 |
+| `[Clock] ShowPrecise` / `ShowSecond` / `Topmost` / `X` / `Y` | 時計の表示、常に手前、位置 |
 | `[Second] Name` / `Centis` | 2つめの時計の名前と差（0.01 秒単位、`−235` = −2.35 秒） |
 | `[Presets] 名前=差` | プリセット（差は 0.01 秒単位） |
 | `[Untitled] Centis` | 名前のないプリセット「無題」 |
@@ -107,7 +110,7 @@ Windows 用の 7 セグメント液晶風デスククロックです。起動時
 ./tests/run.sh      # SET の丸め、0.01 秒の差、NTP の計算、アラームの次回時刻、音のテスト
 ```
 
-Win32 API と GDI+（Windows 標準）だけで書いた C のプログラムです。描画は秒が変わるときに秒の数字だけ、0.1 秒ごとに円グラフの新しく点く扇形だけを描き直します（キャッシュしたビットマップに描いてから 1 回で転送します）。
+Win32 API と GDI+（Windows 標準）だけで書いた C のプログラムです。描画は秒が変わるときに秒の数字だけ、0.1 秒ごとに円グラフの新しく点く扇形だけを描き直します。2つめの時計の差が 0.1 秒の倍数でなくても、再描画のきっかけは精確な時計の 0.1 秒に合わせ（2つめの時計の円グラフは同じ回で更新）、2つめの時計の秒が変わる瞬間だけ追加で 1 回起きます（毎秒 10〜11 回）（キャッシュしたビットマップに描いてから 1 回で転送します）。
 
 ---
 
@@ -116,9 +119,10 @@ Win32 API と GDI+（Windows 標準）だけで書いた C のプログラムで
 A 7-segment LCD-style desk clock for Windows. It measures the PC clock's offset against an NTP server (`ntp.nict.jp` by default) over SNTP at startup and every hour, and shows system time plus that offset. It never changes the OS clock.
 
 - A small solid pie fills by 36° every 0.1 s and restarts exactly on the second. A radio-clock mark shows whether the last sync is recent and had a short round trip.
-- Large digits fill the LCD; the date (`12月10日木`, half height, weekday as a 9x9 dot-matrix glyph) sits left of the time and can be hidden. Double-click a clock to keep only that one; double-click when only one is shown to restore both.
+- Large digits fill the LCD; the date (`12月10日木`, half height, weekday as a 9x9 dot-matrix glyph) sits left of the time and can be hidden, or switched to a compact layout. Double-click a clock to keep only that one; double-click when only one is shown to restore both.
 - A second clock (pale orange frame) shows the precise time plus an offset with 0.01 s resolution, titled `name (offset)` above its frame. Its right-click menu opens an adjust panel (`+1 s`/`−1 s`, `SET`, `+0.1 s`/`−0.1 s`, `OK`), a name/offset dialog, and saved presets. SET rounds the precise time to the nearest minute at the moment the target clock shows :00; OK saves the name and offset as a preset (or the untitled slot).
-- Up to 8 alarms per clock, all always shown under their clock; a disabled alarm is drawn faded, frame and all. Add one from the clock's right-click menu (large segment time, hold-to-repeat hour/minute −/+, once / every-day buttons, weekday switches, hold-to-sound TEST). Right-click an alarm row to disable/enable or delete it; a once-alarm stays after ringing, disabled, and can be re-enabled. Click anywhere to stop a ringing alarm.
+- Up to 8 alarms per clock, all always shown under their clock; a disabled alarm loses its bell and has only its frame faded (the text stays readable). Add one from the clock's right-click menu (large segment time, hold-to-repeat hour/minute −/+, once / every-day buttons, weekday switches, hold-to-sound TEST). Right-click an alarm row to disable/enable or delete it; a once-alarm stays after ringing, disabled, and can be re-enabled. Click anywhere to stop a ringing alarm.
+- Right-click → Display settings (global, saved to the ini): date, weekday, pie, 24H (default: AM/PM; the hour/month tens digit is a narrow two-segment "1" so the window is narrower), and a compact layout (month over day with small 24H/AM/PM LCD legends, no weekday). The add-alarm dialog opens to the right of the main window on a beige background; the offset clock's menu starts with Adjust and a separator.
 - OS clock changes (w32time steps or slews, manual changes, resume) are detected by comparing the system clock with the interrupt-time counter every 0.1 s; a change of more than 50 ms is compensated immediately and confirmed by a new NTP query.
 - Settings live in `PreciseClock.ini` (UTF-16) next to the exe. Single portable exe (~90 KB), no runtime.
 - Prototype: tested only under Wine so far.
