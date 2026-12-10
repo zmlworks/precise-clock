@@ -28,29 +28,61 @@ int cl_sync_health(int synced, long long age_ms, long long rtt_ms, long long int
     return age_ms <= 2 * interval_ms + 10 * 60000LL && rtt_ms <= 200 ? 2 : 1;
 }
 
-int cl_round_ds(long long ms)
+int cl_round_cs(long long ms)
 {
-    return (int)(ms >= 0 ? (ms + 50) / 100 : -((-ms + 50) / 100));
+    return (int)(ms >= 0 ? (ms + 5) / 10 : -((-ms + 5) / 10));
 }
-int cl_set_offset_ds(long long precise_ms)
+int cl_set_offset_cs(long long precise_ms)
 {
     long long r = precise_ms % 60000;            /* ms into the minute */
     if (r < 0) r += 60000;
-    return cl_round_ds(r < 30000 ? -r : 60000 - r);
+    return cl_round_cs(r < 30000 ? -r : 60000 - r);
 }
-void cl_fmt_offset(wchar_t *s, size_t n, int ds)
+void cl_split_cs(int cs, int *neg, int *h, int *m, int *scs)
 {
-    int a = ds < 0 ? -ds : ds;
-    if (!ds) swprintf(s, n, L"±0秒");
-    else if (a % 10) swprintf(s, n, L"%ls%d.%d秒", ds < 0 ? L"−" : L"+", a / 10, a % 10);
-    else swprintf(s, n, L"%ls%d秒", ds < 0 ? L"−" : L"+", a / 10);
+    long long a = cs < 0 ? -(long long)cs : cs;
+    *neg = cs < 0;
+    *h = (int)(a / 360000);
+    *m = (int)(a / 6000 % 60);
+    *scs = (int)(a % 6000);
 }
-void cl_fmt_zone_diff(wchar_t *s, size_t n, int minutes)
+int cl_hms_to_cs(int neg, int h, int m, long long scs)
 {
-    int a = minutes < 0 ? -minutes : minutes;
-    const wchar_t *sg = !minutes ? L"±" : minutes < 0 ? L"−" : L"+";
-    if (a % 60) swprintf(s, n, L"%ls%d時間%d分", sg, a / 60, a % 60);
-    else swprintf(s, n, L"%ls%d時間", sg, a / 60);
+    long long v = h * 360000LL + m * 6000LL + scs;
+    if (v > 99LL * 360000) v = 99LL * 360000;
+    return (int)(neg ? -v : v);
+}
+long long cl_parse_cs(const wchar_t *s)
+{
+    long long ip = 0, cs = 0;
+    int nf = 0, dot = 0, third = 0;
+    for (; *s; s++) {
+        if (*s == L'.') dot = 1;
+        else if (*s >= L'0' && *s <= L'9') {
+            int d = *s - L'0';
+            if (!dot) { if (ip < 1000000) ip = ip * 10 + d; }
+            else if (nf < 2) { cs = cs * 10 + d; nf++; }
+            else if (nf == 2) { third = d; nf++; }
+        }
+    }
+    if (nf == 1) cs *= 10;
+    return ip * 100 + cs + (third >= 5);
+}
+void cl_fmt_diff(wchar_t *s, size_t n, int cs)
+{
+    int neg, h, m, sc, f;
+    size_t j = 0;
+    cl_split_cs(cs, &neg, &h, &m, &sc);
+    if (!cs) { swprintf(s, n, L"±0秒"); return; }
+    j += swprintf(s + j, n - j, L"%ls", neg ? L"−" : L"+");
+    if (h) j += swprintf(s + j, n - j, L"%d時間", h);
+    if (m) j += swprintf(s + j, n - j, L"%d分", m);
+    f = sc % 100;
+    if (sc || (!h && !m)) {
+        if (!f) swprintf(s + j, n - j, L"%d秒", sc / 100);
+        else if (f % 10 == 0) swprintf(s + j, n - j, L"%d.%d秒", sc / 100, f / 10);
+        else swprintf(s + j, n - j, L"%d.%02d秒", sc / 100, f);
+    }
 }
 
 long long cl_days_from_civil(int y, int m, int d)   /* H. Hinnant's algorithm */

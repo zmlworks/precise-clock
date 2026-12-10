@@ -16,51 +16,38 @@
 #include "clogic.h"
 
 #define APPNAME L"精確時計"
-#define W_LOG 300
 #define ARGB(a, r, g, b) ((ARGB)(((DWORD)(a) << 24) | ((DWORD)(r) << 16) | ((DWORD)(g) << 8) | (DWORD)(b)))
 #define WM_APP_SYNC (WM_APP + 1)
 #define MS 10000LL              /* FILETIME ticks per ms */
+#define CS 100000LL             /* FILETIME ticks per 0.01 s */
 #define JUMP_LIMIT (50 * MS)    /* OS clock moved against the steady clock by more than this -> it was set */
+#define DATE_W 64               /* "12月10日木" block, logical px */
 
 /* ---------- buttons ---------- */
-enum { B_PIN, B_CLOSE, B_ALM0, B_ALM1, B_ADJ, B_M1S, B_M01, B_SET, B_P01, B_P1S, B_EDIT };
-enum { E_HM, E_HP, E_MM, E_MP, E_ONOFF, E_TEST, E_ONCE, E_DAILY, E_D0, E_N = E_D0 + 7 };
-#define B_COUNT (B_EDIT + 2 * E_N)
+enum { B_PIN, B_CLOSE, B_ADJ, B_M1S, B_M01, B_SET, B_P01, B_P1S, B_COUNT };
 typedef struct { float x, y, w, h; } RF;
-static RF gBtn[B_COUNT], gLcd[2], gMini[2], gPie[2], gSecR[2];
-static float gH = 200;
+static RF gBtn[B_COUNT], gLcd[2], gMini[2], gPie[2], gSecR[2], gReg[2];
+static float gW = 251, gH = 200;
 
 /* ---------- state ---------- */
-typedef struct { int kind; int ds; wchar_t oname[40], zname[40], zone[128]; DYNAMIC_TIME_ZONE_INFORMATION tz; int tzok; } Second;
-static const struct { const wchar_t *name, *key; } CITY[] = {
-    { L"ニューヨーク", L"Eastern Standard Time" }, { L"シカゴ", L"Central Standard Time" },
-    { L"ロサンゼルス", L"Pacific Standard Time" }, { L"ホノルル", L"Hawaiian Standard Time" },
-    { L"ロンドン", L"GMT Standard Time" }, { L"パリ", L"Romance Standard Time" },
-    { L"ベルリン", L"W. Europe Standard Time" }, { L"モスクワ", L"Russian Standard Time" },
-    { L"ドバイ", L"Arabian Standard Time" }, { L"ニューデリー", L"India Standard Time" },
-    { L"シンガポール", L"Singapore Standard Time" }, { L"北京", L"China Standard Time" },
-    { L"ソウル", L"Korea Standard Time" }, { L"シドニー", L"AUS Eastern Standard Time" },
-    { L"協定世界時", L"UTC" },
-};
-#define NCITY (int)(sizeof CITY / sizeof CITY[0])
-enum { K_NONE, K_OFFSET, K_ZONE };
 static HWND gWnd;
-static Second gS = { K_OFFSET, 0, L"サーバー", L"ニューヨーク", L"Eastern Standard Time" };
+static HINSTANCE gInst;
+static struct { int cs; wchar_t name[16]; } gS;   /* second clock: difference from the precise clock (0.01 s) and a name */
 static Alarm gA[2] = { { 0, 7 * 60, 0x7F }, { 0, 7 * 60, 0x7F } };
 static long long gNext[2] = { -1, -1 };
-static int gShowDate = 1, gShow[2] = { 1, 1 }, gTop, gAdj, gEdit[2], gRing = -1, gTest;
+static int gShowDate = 1, gShow[2] = { 1, 1 }, gTop, gAdj, gRing = -1, gTest;
 static int gHover = -1, gPress = -1, gSyncMin = 60;
 static float gScale = 1;
 static wchar_t gIni[MAX_PATH], gServer[128] = L"ntp.nict.jp";
-static long long gNow, gLastSec = -1;
-static int gLastStep = -1;
+static long long gNow, gLastSec[2];
+static int gLastStep[2];
 /* time sync */
 static long long gOff;                       /* precise - system, ticks */
 static int gSynced, gHaveErr;
 static long long gSyncMono, gRtt, gJSys, gJMono, gLastAutoSync = -(1LL << 60);
 static volatile LONG gBusy;
 static GpFontFamily *gFam;
-enum { TM_TICK = 1, TM_SYNC, TM_REPEAT, TM_RINGEND };
+enum { TM_TICK = 1, TM_SYNC, TM_RINGEND };
 
 static long long SysFt(void)
 {
@@ -79,21 +66,15 @@ static long long Mono(void)   /* steady clock that keeps counting across sleep (
     return c.QuadPart / f.QuadPart * CL_TICK + c.QuadPart % f.QuadPart * CL_TICK / f.QuadPart;
 }
 static long long PreciseFt(void) { return SysFt() + gOff; }
+static long long ClockFt(int i, long long now) { return now + (i ? gS.cs * CS : 0); }
 
-static int Visible(int i)
-{
-    int second = gS.kind != K_NONE && gShow[1];
-    return i ? second : gShow[0] || !second;
-}
-/* local wall time of clock i at precise time `now` */
+static int Visible(int i) { return gShow[i]; }
 static int ClockLocal(int i, long long now, SYSTEMTIME *lt)
 {
-    long long ft = now + (i && gS.kind == K_OFFSET ? gS.ds * 100 * MS : 0);
+    long long ft = ClockFt(i, now);
     FILETIME f = { (DWORD)ft, (DWORD)((ULONGLONG)ft >> 32) };
     SYSTEMTIME u;
     FileTimeToSystemTime(&f, &u);
-    if (i && gS.kind == K_ZONE)   /* the dynamic info starts with a plain TIME_ZONE_INFORMATION (current rules) */
-        return gS.tzok && SystemTimeToTzSpecificLocalTime((TIME_ZONE_INFORMATION *)&gS.tz, &u, lt);
     return SystemTimeToTzSpecificLocalTime(NULL, &u, lt);
 }
 static long long Wall(const SYSTEMTIME *t)
@@ -114,19 +95,10 @@ static void IniPut(const wchar_t *sec, const wchar_t *key, int v)
     swprintf(b, 16, L"%d", v);
     WritePrivateProfileStringW(sec, key, b, gIni);
 }
-static void SetZone(const wchar_t *key)
-{
-    DWORD i;
-    DYNAMIC_TIME_ZONE_INFORMATION d;
-    gS.tzok = 0;
-    for (i = 0; !EnumDynamicTimeZoneInformation(i, &d); i++)
-        if (!wcscmp(d.TimeZoneKeyName, key)) { gS.tz = d; gS.tzok = 1; break; }
-    lstrcpynW(gS.zone, key, 128);
-}
+static const wchar_t *AS[2] = { L"Alarm1", L"Alarm2" };
 static void Load(void)
 {
-    wchar_t *p, b[128];
-    static const wchar_t *as[2] = { L"Alarm1", L"Alarm2" };
+    wchar_t *p;
     int i;
     GetModuleFileNameW(NULL, gIni, MAX_PATH);
     if ((p = wcsrchr(gIni, L'\\'))) lstrcpyW(p + 1, L"PreciseClock.ini");
@@ -136,23 +108,19 @@ static void Load(void)
     gShowDate = IniInt(L"Clock", L"ShowDate", 1);
     gShow[0] = IniInt(L"Clock", L"ShowPrecise", 1);
     gShow[1] = IniInt(L"Clock", L"ShowSecond", 1);
+    if (!gShow[0] && !gShow[1]) gShow[0] = gShow[1] = 1;
     gTop = IniInt(L"Clock", L"Topmost", 0);
-    gS.kind = IniInt(L"Second", L"Kind", K_OFFSET);
-    gS.ds = IniInt(L"Second", L"Tenths", 0);
-    GetPrivateProfileStringW(L"Second", L"Name", L"サーバー", gS.oname, 40, gIni);
-    GetPrivateProfileStringW(L"Second", L"ZoneName", L"ニューヨーク", gS.zname, 40, gIni);
-    GetPrivateProfileStringW(L"Second", L"Zone", L"Eastern Standard Time", b, 128, gIni);
-    SetZone(b);
+    gS.cs = IniInt(L"Second", L"Centis", 0);
+    GetPrivateProfileStringW(L"Second", L"Name", L"", gS.name, 16, gIni);
     for (i = 0; i < 2; i++) {
-        int t = IniInt(as[i], L"Time", 700);
-        gA[i].on = IniInt(as[i], L"On", 0);
+        int t = IniInt(AS[i], L"Time", 700);
+        gA[i].on = IniInt(AS[i], L"On", 0);
         gA[i].hm = (t / 100 % 24) * 60 + t % 100 % 60;
-        gA[i].days = IniInt(as[i], L"Days", 0x7F) & 0x7F;
+        gA[i].days = IniInt(AS[i], L"Days", 0x7F) & 0x7F;
     }
 }
 static void Save(void)
 {
-    static const wchar_t *as[2] = { L"Alarm1", L"Alarm2" };
     HANDLE f;
     int i;
     if (!gIni[0]) return;
@@ -168,15 +136,12 @@ static void Save(void)
     IniPut(L"Clock", L"ShowPrecise", gShow[0]);
     IniPut(L"Clock", L"ShowSecond", gShow[1]);
     IniPut(L"Clock", L"Topmost", gTop);
-    IniPut(L"Second", L"Kind", gS.kind);
-    IniPut(L"Second", L"Tenths", gS.ds);
-    WritePrivateProfileStringW(L"Second", L"Name", gS.oname, gIni);
-    WritePrivateProfileStringW(L"Second", L"ZoneName", gS.zname, gIni);
-    WritePrivateProfileStringW(L"Second", L"Zone", gS.zone, gIni);
+    IniPut(L"Second", L"Centis", gS.cs);
+    WritePrivateProfileStringW(L"Second", L"Name", gS.name, gIni);
     for (i = 0; i < 2; i++) {
-        IniPut(as[i], L"On", gA[i].on);
-        IniPut(as[i], L"Time", gA[i].hm / 60 * 100 + gA[i].hm % 60);
-        IniPut(as[i], L"Days", gA[i].days);
+        IniPut(AS[i], L"On", gA[i].on);
+        IniPut(AS[i], L"Time", gA[i].hm / 60 * 100 + gA[i].hm % 60);
+        IniPut(AS[i], L"Days", gA[i].days);
     }
 }
 
@@ -217,6 +182,8 @@ static void SoundStop(void)
     for (i = 0; i < 4; i++) waveOutUnprepareHeader(wo, &gAH[i], sizeof gAH[i]);
     waveOutClose(wo);
 }
+
+static void Relayout(void);
 static void Ring(int i)
 {
     FLASHWINFO fi = { sizeof fi, gWnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0 };
@@ -233,6 +200,7 @@ static void StopRing(void)
     KillTimer(gWnd, TM_RINGEND);
     if (!gTest) SoundStop();
     FlashWindowEx(&fi);
+    Relayout();   /* a finished once-alarm row disappears */
 }
 static void ArmAlarms(void)
 {
@@ -240,20 +208,16 @@ static void ArmAlarms(void)
     int i;
     for (i = 0; i < 2; i++) gNext[i] = ClockLocal(i, PreciseFt(), &t) ? cl_alarm_next(&gA[i], Wall(&t)) : -1;
 }
-static int CheckAlarms(long long now)   /* returns 1 when an alarm fired (the layout may change) */
+static int CheckAlarm(int i, long long now)   /* returns 1 when it fired (the alarm row may change) */
 {
     SYSTEMTIME t;
     long long w;
-    int i, fired = 0;
-    for (i = 0; i < 2; i++) {
-        if (!gA[i].on || (i && gS.kind == K_NONE) || gNext[i] < 0 || !ClockLocal(i, now, &t)) continue;
-        if ((w = Wall(&t)) < gNext[i]) continue;
-        if (w - gNext[i] < 300) Ring(i);     /* woke from sleep long after: skip quietly */
-        if (!gA[i].days) { gA[i].on = 0; Save(); }
-        gNext[i] = cl_alarm_next(&gA[i], w);
-        fired = 1;
-    }
-    return fired;
+    if (!gA[i].on || gNext[i] < 0 || !ClockLocal(i, now, &t)) return 0;
+    if ((w = Wall(&t)) < gNext[i]) return 0;
+    if (w - gNext[i] < 300) Ring(i);     /* woke from sleep long after: skip quietly */
+    if (!gA[i].days) { gA[i].on = 0; Save(); }
+    gNext[i] = cl_alarm_next(&gA[i], w);
+    return 1;
 }
 
 /* ---------- SNTP (worker thread; result posted back) ---------- */
@@ -336,6 +300,7 @@ static int Health(void)
     return cl_sync_health(gSynced, (Mono() - gSyncMono) / MS, gRtt / MS, gSyncMin * 60000LL);
 }
 
+
 /* ---------- drawing ---------- */
 static GpPath *RRect(RF r, float rad)
 {
@@ -400,6 +365,7 @@ static float Text(GpGraphics *g, const wchar_t *s, RF r, float size, ARGB c, int
     return box.Width;
 }
 
+
 /* 7-segment digits (as in Keypad Timer): slanted, unlit segments stay faintly visible */
 static const unsigned char SEG[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
 #define SLANT 0.10f
@@ -447,50 +413,92 @@ static float HourMin(GpGraphics *g, GpBrush *on, GpBrush *off, int hh, int mm, f
     return x + dw;
 }
 
+
 /* LCD panel colours: a shade darker / dimmer than Keypad Timer's olive (176,188,156) */
 #define LCD_BG   ARGB(255, 146, 156, 130)
 #define LCD_INK  ARGB(255, 20, 24, 18)
 #define LCD_OFF  ARGB(30, 24, 32, 20)
 #define BEZEL0   ARGB(255, 46, 47, 50)
-#define BEZEL1   ARGB(255, 246, 196, 140)   /* pale orange: the second (offset / world) clock */
+#define BEZEL1   ARGB(255, 246, 196, 140)   /* pale orange: the second (offset) clock */
 #define TXT      ARGB(255, 44, 46, 50)
 
-static int PieLit(int i)   /* lit wedges 1..10; offsets are whole 0.1 s, so both pies step together */
+/* weekday kanji (月火水木金土日) as LCD strokes: {horizontal, from, to, across} on a 0..20 grid */
+static const struct { int n; signed char s[6][4]; } GLY[7] = {
+    { 5, { { 1, 0, 20, 0 }, { 1, 0, 20, 8 }, { 1, 0, 20, 15 }, { 0, 0, 20, 0 }, { 0, 0, 20, 20 } } },
+    { 6, { { 0, 0, 20, 10 }, { 0, 0, 7, 3 }, { 0, 0, 7, 17 }, { 1, 0, 20, 11 }, { 0, 11, 20, 3 }, { 0, 11, 20, 17 } } },
+    { 4, { { 0, 0, 20, 10 }, { 0, 6, 18, 3 }, { 0, 6, 18, 17 }, { 1, 3, 17, 18 } } },
+    { 4, { { 1, 0, 20, 6 }, { 0, 0, 20, 10 }, { 0, 6, 20, 3 }, { 0, 6, 20, 17 } } },
+    { 6, { { 1, 5, 15, 0 }, { 1, 0, 20, 7 }, { 1, 2, 18, 13 }, { 0, 0, 20, 10 }, { 0, 13, 20, 2 }, { 0, 13, 20, 18 } } },
+    { 3, { { 1, 5, 15, 5 }, { 0, 0, 20, 10 }, { 1, 0, 20, 20 } } },
+    { 5, { { 0, 0, 20, 0 }, { 0, 0, 20, 20 }, { 1, 0, 20, 0 }, { 1, 0, 20, 10 }, { 1, 0, 20, 20 } } },
+};
+static void Glyph(GpGraphics *g, GpBrush *b, int k, float x, float y, float w, float h, float t)   /* k: 0 = 月 .. 6 = 日 */
 {
-    long long t = gNow / (100 * MS) + (i && gS.kind == K_OFFSET ? gS.ds : 0);
-    return (int)((t % 10 + 10) % 10) + 1;
+    int i;
+    for (i = 0; i < GLY[k].n; i++) {
+        const signed char *s = GLY[k].s[i];
+        float len = s[0] ? w : h, cross = s[0] ? h : w;
+        Seg(g, b, s[0], s[1] * len / 20, s[2] * len / 20, t / 2 + s[3] * (cross - t) / 20, t, x, y, h);
+    }
 }
-static int gPieLit[2];
-static void Wedge(GpGraphics *g, GpBrush *b, RF r, int k)   /* ring sector k of 10, clockwise from 12 o'clock */
+
+/* ---------- case with a metallic flake: drawn once into a cached bitmap, then copied ---------- */
+static GpBitmap *gCase;
+static HBITMAP gCaseDib;
+static int gBw, gBh;
+static void FillGradRect(GpGraphics *g, RF r, ARGB top, ARGB bot)
 {
-    GpPath *p;
-    float a = -90 + k * 36 + 2.5f, h = r.w * 0.16f;
-    GdipCreatePath(FillModeAlternate, &p);
-    GdipAddPathArc(p, r.x, r.y, r.w, r.h, a, 31);
-    GdipAddPathArc(p, r.x + r.w / 2 - h, r.y + r.h / 2 - h, 2 * h, 2 * h, a + 31, -31);
-    GdipClosePathFigure(p);
-    GdipFillPath(g, b, p);
-    GdipDeletePath(p);
+    GpLineGradient *b;
+    GpPointF p0 = { 0, r.y - 0.5f }, p1 = { 0, r.y + r.h + 0.5f };
+    GdipCreateLineBrush(&p0, &p1, top, bot, WrapModeTileFlipXY, &b);
+    GdipFillRectangle(g, (GpBrush *)b, r.x, r.y, r.w, r.h);
+    GdipDeleteBrush((GpBrush *)b);
 }
-/* incremental: within a second only the newly lit wedges are drawn; the whole pie when it restarts */
-static void DrawPie(GpGraphics *g, int i, int full)
+static void MakeCase(void)
 {
-    RF r = gPie[i];
-    GpSolidFill *on, *off, *bg;
-    int k, lit = PieLit(i), from = gPieLit[i];
-    GdipCreateSolidFill(LCD_INK, &on);
-    if (full || lit < from) {
-        GdipCreateSolidFill(LCD_OFF, &off);
-        GdipCreateSolidFill(LCD_BG, &bg);
-        GdipFillRectangle(g, (GpBrush *)bg, r.x - 1, r.y - 1, r.w + 2, r.h + 2);
-        for (k = 0; k < 10; k++) Wedge(g, (GpBrush *)(k < lit ? on : off), r, k);
-        GdipDeleteBrush((GpBrush *)off);
-        GdipDeleteBrush((GpBrush *)bg);
-    } else
-        for (k = from; k < lit; k++) Wedge(g, (GpBrush *)on, r, k);
-    gPieLit[i] = lit;
-    GdipDeleteBrush((GpBrush *)on);
+    BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), gBw, -gBh, 1, 32 } };
+    void *bits;
+    GpGraphics *g;
+    GpPen *pen;
+    unsigned *px, r = 20261210;
+    int n;
+    if (gCase) GdipDisposeImage((GpImage *)gCase);
+    if (gCaseDib) DeleteObject(gCaseDib);
+    gCaseDib = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    GdipCreateBitmapFromScan0(gBw, gBh, gBw * 4, PixelFormat32bppPARGB, (BYTE *)bits, &gCase);
+    GdipGetImageGraphicsContext((GpImage *)gCase, &g);
+    GdipScaleWorldTransform(g, gScale, gScale, MatrixOrderPrepend);
+    FillGradRect(g, (RF){ 0, 0, gW, gH }, ARGB(255, 190, 193, 199), ARGB(255, 142, 145, 152));   /* darker silver */
+    FillGradRect(g, (RF){ 0, 0, gW, 30 }, ARGB(255, 214, 217, 222), ARGB(255, 168, 171, 178));    /* title bar */
+    GdipCreatePen1(ARGB(255, 120, 123, 130), 1, UnitWorld, &pen);
+    GdipDrawLine(g, pen, 0, 30, gW, 30);
+    GdipDeletePen(pen);
+    GdipDeleteGraphics(g);
+    px = bits;
+    for (n = gBw * gBh; n > 0; n--, px++) {   /* ラメ: sparse light and dark specks */
+        int v, d, c;
+        r = r * 1664525u + 1013904223u;
+        v = r >> 24;
+        if (v >= 40) continue;
+        d = v < 7 ? 22 + (int)(r >> 8 & 31) : v < 16 ? -(8 + (int)(r >> 8 & 15)) : (int)(r >> 8 & 15) - 7;
+        for (c = 0; c < 24; c += 8) {
+            int x = (int)(*px >> c & 255) + d;
+            *px = (*px & ~(255u << c)) | (unsigned)(x < 0 ? 0 : x > 255 ? 255 : x) << c;
+        }
+    }
 }
+static void DrawCase(GpGraphics *g)
+{
+    GpMatrix *m;
+    if (!gCase) return;
+    GdipCreateMatrix(&m);
+    GdipGetWorldTransform(g, m);
+    GdipResetWorldTransform(g);   /* the cache is in device pixels */
+    GdipDrawImageRectI(g, (GpImage *)gCase, 0, 0, gBw, gBh);
+    GdipSetWorldTransform(g, m);
+    GdipDeleteMatrix(m);
+}
+
 static void RadioMark(GpGraphics *g, float x, float y, int health)
 {
     GpPen *mast, *wave;
@@ -520,43 +528,46 @@ static void DrawSecs(GpGraphics *g, int i, int sec)   /* seconds: smaller digits
     GdipDeleteBrush((GpBrush *)on);
     GdipDeleteBrush((GpBrush *)off);
 }
+
 static void DrawClock(GpGraphics *g, int i)
 {
-    static const wchar_t *wd = L"日月火水木金土";
     RF r = gLcd[i], p = { r.x + 5, r.y + 5, r.w - 10, r.h - 10 };
     SYSTEMTIME t;
     GpSolidFill *on, *off;
-    wchar_t s[80], d[24];
+    wchar_t s[64];
     int ok = ClockLocal(i, gNow, &t);
-    float x;
+    float x = p.x + 8, tx = x + (gShowDate ? DATE_W + 11 : 0);
     FillRRc(g, r, 8, i ? BEZEL1 : BEZEL0);
     FillRRc(g, p, 4, LCD_BG);
     GdipCreateSolidFill(LCD_INK, &on);
     GdipCreateSolidFill(LCD_OFF, &off);
     if (!ok) t = (SYSTEMTIME){ 0 };
-    if (gShowDate && ok) {   /* month . day  weekday, small digits like a desk clock */
-        float dw = 8.5f, dh = 14, th = 2.3f, y = p.y + 5;
-        x = p.x + 8;
-        Digit(g, (GpBrush *)on, (GpBrush *)off, t.wMonth >= 10 ? t.wMonth / 10 : -1, x, y, dw, dh, th); x += dw + 2;
-        Digit(g, (GpBrush *)on, (GpBrush *)off, t.wMonth % 10, x, y, dw, dh, th); x += dw + 2;
-        Dot(g, (GpBrush *)on, x + 1.5f, dh - 1.5f, 2.4f, dh, y); x += 5;
-        Digit(g, (GpBrush *)on, (GpBrush *)off, t.wDay / 10, x, y, dw, dh, th); x += dw + 2;
-        Digit(g, (GpBrush *)on, (GpBrush *)off, t.wDay % 10, x, y, dw, dh, th); x += dw + 5;
-        d[0] = wd[t.wDayOfWeek]; d[1] = 0;
-        Text(g, d, (RF){ x, y - 5, 24, dh + 10 }, 12.5f, LCD_INK, 0, 0);
+    if (gShowDate) {   /* 12月10日木, small, left of a divider */
+        const float dw = 7.5f, dh = 14, th = 1.9f, y = p.y + 42;
+        GpPen *pen;
+        Digit(g, (GpBrush *)on, (GpBrush *)off, t.wMonth >= 10 ? t.wMonth / 10 : -1, x, y, dw, dh, th); x += dw + 1.5f;
+        Digit(g, (GpBrush *)on, (GpBrush *)off, t.wMonth % 10, x, y, dw, dh, th); x += dw + 1.5f;
+        Text(g, L"月", (RF){ x - 1, y + 4, 9, 10 }, 7, LCD_INK, 1, 0); x += 8.5f;
+        Digit(g, (GpBrush *)on, (GpBrush *)off, t.wDay >= 10 ? t.wDay / 10 : -1, x, y, dw, dh, th); x += dw + 1.5f;
+        Digit(g, (GpBrush *)on, (GpBrush *)off, t.wDay % 10, x, y, dw, dh, th); x += dw + 1.5f;
+        Text(g, L"日", (RF){ x - 1, y + 4, 9, 10 }, 7, LCD_INK, 1, 0); x += 8.5f;
+        Glyph(g, (GpBrush *)on, (t.wDayOfWeek + 6) % 7, x, y, 11, dh, 1.5f);
+        GdipCreatePen1(ARGB(90, 20, 24, 18), 1, UnitWorld, &pen);
+        GdipDrawLine(g, pen, tx - 6, p.y + 24, tx - 6, p.y + p.h - 8);
+        GdipDeletePen(pen);
     }
     if (i == 0) RadioMark(g, p.x + p.w - 30, p.y + 4, Health());
     else {
-        SYSTEMTIME m;
-        if (gS.kind == K_OFFSET) cl_fmt_offset(d, 24, gS.ds);
-        else if (ok && ClockLocal(0, gNow, &m)) cl_fmt_zone_diff(d, 24, (int)((Wall(&t) - Wall(&m)) / 60));
-        else lstrcpyW(d, L"?");
-        swprintf(s, 80, L"%ls %ls", gS.kind == K_OFFSET ? gS.oname : gS.zname, d);
-        Text(g, s, (RF){ p.x + 70, p.y + 3, p.w - 78, 18 }, 11.5f, LCD_INK, 2, 0);
+        wchar_t d[40];
+        cl_fmt_diff(d, 40, gS.cs);
+        if (gS.name[0]) swprintf(s, 64, L"%ls（%ls）", gS.name, d);
+        else lstrcpyW(s, d);
+        Text(g, s, (RF){ p.x + 8, p.y + 3, p.w - 16, 18 }, 11.5f, LCD_INK, 0, 0);
     }
-    x = HourMin(g, (GpBrush *)on, (GpBrush *)off, ok ? t.wHour : 0, ok ? t.wMinute : 0, p.x + 10, p.y + 25, 29, 48, 6.2f, 4, 11);
-    gSecR[i] = (RF){ x + 6, p.y + 42, 41, 32 };
+    x = HourMin(g, (GpBrush *)on, (GpBrush *)off, ok ? t.wHour : 0, ok ? t.wMinute : 0, tx, p.y + 25, 29, 48, 6.2f, 4, 11);
+    gSecR[i] = (RF){ x + 6, p.y + 42, 37, 32 };
     DrawSecs(g, i, t.wSecond);
+    gPie[i] = (RF){ x + 6 + 40, p.y + 42 + 31 - 22, 22, 22 };   /* one size smaller than the seconds, at their lower right */
     GdipDeleteBrush((GpBrush *)on);
     GdipDeleteBrush((GpBrush *)off);
 }
@@ -567,62 +578,40 @@ static void Bell(GpGraphics *g, GpBrush *b, float cx, float cy)
     GdipFillPolygon(g, b, q, 4, FillModeAlternate);
     GdipFillEllipse(g, b, cx - 1.6f, cy + 4.5f, 3.2f, 3.2f);
 }
+
 static void DrawMini(GpGraphics *g, int i)
 {
     RF r = gMini[i], p = { r.x + 2.5f, r.y + 2.5f, r.w - 5, r.h - 5 };
     GpSolidFill *on, *off;
-    wchar_t s[16];
-    if (!(gA[i].on || gEdit[i] || gRing == i)) return;   /* enabled alarms are always shown */
+    float x;
+    int k;
+    if (r.w <= 0) return;   /* enabled alarms are always shown */
     FillRRc(g, r, 5, i ? BEZEL1 : BEZEL0);
     FillRRc(g, p, 3, LCD_BG);
     if (gRing == i && (gNow / (500 * MS)) % 2) return;      /* blink while ringing */
     GdipCreateSolidFill(LCD_INK, &on);
     GdipCreateSolidFill(LCD_OFF, &off);
-    Bell(g, (GpBrush *)(gA[i].on ? on : off), p.x + 10, p.y + 10);
-    HourMin(g, (GpBrush *)on, (GpBrush *)off, gA[i].hm / 60, gA[i].hm % 60, p.x + 22, p.y + 3, 9.5f, 15, 2.4f, 2, 6);
-    cl_days_label(s, 16, gA[i].days);
-    Text(g, s, (RF){ p.x + 76, p.y, p.w - 80, p.h }, 11.5f, gA[i].on ? LCD_INK : ARGB(110, 20, 24, 18), 2, 0);
+    Bell(g, (GpBrush *)on, p.x + 10, p.y + 10);
+    x = HourMin(g, (GpBrush *)on, (GpBrush *)off, gA[i].hm / 60, gA[i].hm % 60, p.x + 22, p.y + 3, 9.5f, 15, 2.4f, 2, 6) + 9;
+    if (!gA[i].days) Text(g, L"一回", (RF){ x, p.y, 30, p.h }, 10, LCD_INK, 0, 0);
+    else for (k = 0; k < 7; k++)   /* selected weekdays lit, the others faint */
+        Glyph(g, (GpBrush *)(gA[i].days & cl_day_bit(k) ? on : off), k, x + k * 10.5f, p.y + 3.5f, 8, 12, 1.2f);
     GdipDeleteBrush((GpBrush *)on);
     GdipDeleteBrush((GpBrush *)off);
 }
 
-static int Active(int id)
-{
-    int k, e;
-    if (id == B_ALM0 || id == B_ALM1) return gEdit[id - B_ALM0];
-    if (id == B_ADJ) return gAdj;
-    if (id < B_EDIT) return 0;
-    k = (id - B_EDIT) / E_N; e = (id - B_EDIT) % E_N;
-    if (e == E_ONOFF) return gA[k].on;
-    if (e == E_TEST) return gTest;
-    if (e == E_ONCE) return gA[k].days == 0;
-    if (e == E_DAILY) return gA[k].days == 0x7F;
-    if (e >= E_D0) return gA[k].days != 0x7F && (gA[k].days & cl_day_bit(e - E_D0));
-    return 0;
-}
-static void Label(int id, wchar_t *s)
-{
-    static const wchar_t *top[] = { L"", L"", L"アラーム", L"アラーム", L"調整", L"−1秒", L"−0.1秒", L"SET", L"+0.1秒", L"+1秒" };
-    static const wchar_t *ed[] = { L"時−", L"時+", L"分−", L"分+", L"", L"TEST", L"一回", L"毎日" };
-    int k = (id - B_EDIT) / E_N, e = (id - B_EDIT) % E_N;
-    if (id < B_EDIT) lstrcpyW(s, top[id]);
-    else if (e == E_ONOFF) lstrcpyW(s, gA[k].on ? L"オン" : L"オフ");
-    else if (e >= E_D0) { s[0] = L"月火水木金土日"[e - E_D0]; s[1] = 0; }
-    else lstrcpyW(s, ed[e]);
-}
 static void DrawBtn(GpGraphics *g, int id)
 {
+    static const wchar_t *lab[] = { L"", L"", L"調整", L"−1秒", L"−0.1秒", L"SET", L"+0.1秒", L"+1秒" };
     RF r = gBtn[id];
-    wchar_t s[16];
-    int act = Active(id);
+    int act = id == B_ADJ && gAdj;
     ARGB top = ARGB(255, 246, 247, 249), bot = ARGB(255, 196, 199, 205), ink = TXT;
     if (act) { top = ARGB(255, 92, 96, 104); bot = ARGB(255, 60, 63, 70); ink = ARGB(255, 250, 250, 252); }
     if (gHover == id) { top = Mix(top, 0xFFFFFFFF, 0.35f); bot = Mix(bot, 0xFFFFFFFF, 0.25f); }
     if (gPress == id) { ARGB u = top; top = Mix(bot, 0, 0.12f); bot = u; }
-    FillRRc(g, r, 5, ARGB(255, 128, 131, 138));                                     /* rim */
+    FillRRc(g, r, 5, ARGB(255, 108, 111, 118));                                     /* rim */
     FillGrad(g, (RF){ r.x + 1, r.y + 1, r.w - 2, r.h - 2 }, 4, top, bot);
-    Label(id, s);
-    Text(g, s, r, id == B_SET ? 12 : 11.5f, ink, 1, 0);
+    Text(g, lab[id], r, id == B_SET ? 12 : 11, ink, 1, 0);
 }
 static void DrawSysBtn(GpGraphics *g, int id)
 {
@@ -660,16 +649,46 @@ static void DrawSysBtn(GpGraphics *g, int id)
     }
     GdipDeletePen(pen);
 }
-static void DrawCase(GpGraphics *g) { FillGrad(g, (RF){ 0, 0, W_LOG, gH }, 0, ARGB(255, 226, 228, 232), ARGB(255, 178, 181, 187)); }   /* silver */
+
+static int PieLit(int i)   /* lit wedges 1..10 of the clock's own 0.1 s step */
+{
+    return (int)(ClockFt(i, gNow) / (100 * MS) % 10) + 1;
+}
+static int gPieLit[2];
+static void Wedge(GpGraphics *g, GpBrush *b, RF r, int k)   /* ring sector k of 10, clockwise from 12 o'clock */
+{
+    GpPath *p;
+    float a = -90 + k * 36 + 2.5f, h = r.w * 0.16f;
+    GdipCreatePath(FillModeAlternate, &p);
+    GdipAddPathArc(p, r.x, r.y, r.w, r.h, a, 31);
+    GdipAddPathArc(p, r.x + r.w / 2 - h, r.y + r.h / 2 - h, 2 * h, 2 * h, a + 31, -31);
+    GdipClosePathFigure(p);
+    GdipFillPath(g, b, p);
+    GdipDeletePath(p);
+}
+/* incremental: within a second only the newly lit wedges are drawn; the whole pie when it restarts */
+static void DrawPie(GpGraphics *g, int i, int full)
+{
+    RF r = gPie[i];
+    GpSolidFill *on, *off, *bg;
+    int k, lit = PieLit(i), from = gPieLit[i];
+    GdipCreateSolidFill(LCD_INK, &on);
+    if (full || lit < from) {
+        GdipCreateSolidFill(LCD_OFF, &off);
+        GdipCreateSolidFill(LCD_BG, &bg);
+        GdipFillRectangle(g, (GpBrush *)bg, r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+        for (k = 0; k < 10; k++) Wedge(g, (GpBrush *)(k < lit ? on : off), r, k);
+        GdipDeleteBrush((GpBrush *)off);
+        GdipDeleteBrush((GpBrush *)bg);
+    } else
+        for (k = from; k < lit; k++) Wedge(g, (GpBrush *)on, r, k);
+    gPieLit[i] = lit;
+    GdipDeleteBrush((GpBrush *)on);
+}
 static void DrawAll(GpGraphics *g)
 {
     int i;
-    GpPen *pen;
     DrawCase(g);
-    FillGrad(g, (RF){ 0, 0, W_LOG, 30 }, 0, ARGB(255, 248, 249, 251), ARGB(255, 200, 203, 209));  /* silver title bar */
-    GdipCreatePen1(ARGB(255, 150, 153, 160), 1, UnitWorld, &pen);
-    GdipDrawLine(g, pen, 0, 30, W_LOG, 30);
-    GdipDeletePen(pen);
     Text(g, APPNAME, (RF){ 12, 4, 120, 22 }, 12, TXT, 0, 0);
     for (i = 0; i < 2; i++) if (Visible(i)) {
         DrawClock(g, i);
@@ -679,50 +698,40 @@ static void DrawAll(GpGraphics *g)
     for (i = 0; i < B_COUNT; i++) if (gBtn[i].w > 0) { if (i <= B_CLOSE) DrawSysBtn(g, i); else DrawBtn(g, i); }
 }
 
-/* ---------- layout (logical px at 96 dpi; the window height follows what is shown) ---------- */
+/* ---------- layout (logical px at 96 dpi; the window follows what is shown) ---------- */
 static void Layout(void)
 {
-    float y = 38;
+    float y = 38, lw = 10 + 8 + (gShowDate ? DATE_W + 11 : 0) + 207 + 8 + 10;   /* bezel + LCD content */
     int i, k;
     memset(gBtn, 0, sizeof gBtn);
-    gBtn[B_PIN] = (RF){ W_LOG - 56, 5, 20, 20 };
-    gBtn[B_CLOSE] = (RF){ W_LOG - 30, 5, 20, 20 };
+    memset(gMini, 0, sizeof gMini);
+    gW = lw + 20;
+    gBtn[B_PIN] = (RF){ gW - 56, 5, 20, 20 };
+    gBtn[B_CLOSE] = (RF){ gW - 30, 5, 20, 20 };
     for (i = 0; i < 2; i++) {
-        if (!Visible(i)) { gLcd[i] = gMini[i] = gPie[i] = (RF){ 0 }; continue; }
-        gLcd[i] = (RF){ 10, y, W_LOG - 20, 90 };
-        gPie[i] = (RF){ W_LOG - 56, y + 36, 34, 34 };
+        float y0 = y;
+        if (!Visible(i)) { gLcd[i] = gPie[i] = gReg[i] = (RF){ 0 }; continue; }
+        gLcd[i] = (RF){ 10, y, gW - 20, 90 };
         y += 94;
+        if (gA[i].on || gRing == i || i) {   /* alarm row (the second clock's also holds 調整) */
+            if (gA[i].on || gRing == i) gMini[i] = (RF){ 10, y, 172, 26 };
+            if (i) gBtn[B_ADJ] = (RF){ gW - 10 - 58, y, 58, 26 };
+            y += 30;
+        }
         if (i && gAdj) {   /* offset buttons appear only after 調整 */
-            float w = (W_LOG - 20 - 16) / 5.0f;
+            float w = (gW - 20 - 16) / 5.0f;
             for (k = 0; k < 5; k++) gBtn[B_M1S + k] = (RF){ 10 + k * (w + 4), y, w, 26 };
             y += 30;
         }
-        gMini[i] = (RF){ 10, y, 150, 26 };
-        if (i && gS.kind == K_OFFSET) gBtn[B_ADJ] = (RF){ W_LOG - 136, y, 58, 26 };
-        gBtn[B_ALM0 + i] = (RF){ W_LOG - 74, y, 64, 26 };
-        y += 30;
-        if (gEdit[i]) {
-            int b = B_EDIT + i * E_N;
-            float dw = (W_LOG - 20 - 88) / 7.0f;
-            for (k = 0; k < 4; k++) gBtn[b + E_HM + k] = (RF){ 10 + k * 40, y, 36, 26 };
-            gBtn[b + E_ONOFF] = (RF){ 174, y, 54, 26 };
-            gBtn[b + E_TEST] = (RF){ W_LOG - 66, y, 56, 26 };
-            y += 30;
-            gBtn[b + E_ONCE] = (RF){ 10, y, 40, 26 };
-            gBtn[b + E_DAILY] = (RF){ 52, y, 40, 26 };
-            for (k = 0; k < 7; k++) gBtn[b + E_D0 + k] = (RF){ 98 + k * dw, y, dw - 2, 26 };
-            y += 30;
-        }
-        y += 6;
+        gReg[i] = (RF){ 0, y0, gW, y - y0 };
     }
-    gH = y;
+    gH = y + 6;
 }
 
-/* ---------- back buffer: full redraw once a second, only the pies in between ---------- */
+/* ---------- back buffer: full redraw on changes, only what moved in between ---------- */
 static HDC gMdc;
 static HBITMAP gBmp;
 static GpBitmap *gBm;   /* GDI+ view of the DIB's pixels */
-static int gBw, gBh;
 static GpGraphics *BeginDraw(void)
 {
     GpGraphics *g;
@@ -738,31 +747,33 @@ static void Invalidate(RF p)
     RECT rc = { (LONG)floorf((p.x - 2) * gScale), (LONG)floorf((p.y - 2) * gScale), (LONG)ceilf((p.x + p.w + 2) * gScale), (LONG)ceilf((p.y + p.h + 2) * gScale) };
     InvalidateRect(gWnd, &rc, FALSE);
 }
-/* level 0: only the pies (10x a second); 1: each second, the seconds digits, or the whole clock and alarm
-   LCDs when that clock's minute turns (or it rings); 2: everything */
-static void Redraw(int level)
+static void RedrawAll(void)
+{
+    GpGraphics *g;
+    if (!gMdc || IsIconic(gWnd)) return;
+    gNow = PreciseFt();
+    g = BeginDraw();
+    DrawAll(g);
+    GdipDeleteGraphics(g);
+    InvalidateRect(gWnd, NULL, FALSE);
+}
+/* lv per clock: 1 = its pie (10x a second); 2 = a new second: the seconds digits, or the whole LCD and alarm
+   row when its minute turns or it rings; 3 = the whole LCD and alarm row */
+static void RedrawParts(const int *lv)
 {
     GpGraphics *g;
     int i;
     if (!gMdc || IsIconic(gWnd)) return;
     g = BeginDraw();
-    if (level == 2) DrawAll(g);
-    else for (i = 0; i < 2; i++) if (Visible(i)) {
+    for (i = 0; i < 2; i++) {
         SYSTEMTIME t;
-        int whole = 0;
-        if (level == 1 && ClockLocal(i, gNow, &t) && t.wSecond && gRing != i) {
-            GpSolidFill *bg;
-            RF r = gSecR[i];
-            GdipCreateSolidFill(LCD_BG, &bg);
-            GdipFillRectangle(g, (GpBrush *)bg, r.x, r.y, r.w, r.h);
-            GdipDeleteBrush((GpBrush *)bg);
-            DrawSecs(g, i, t.wSecond);
-            Invalidate(r);
-        } else if (level == 1) {
+        int whole = lv[i] == 3 || (lv[i] == 2 && (!ClockLocal(i, gNow, &t) || t.wSecond == 0 || gRing == i));
+        if (!Visible(i) || !lv[i]) continue;
+        if (whole) {
             RF r[2] = { gLcd[i], gMini[i] };
             int k;
             for (k = 0; k < 2; k++) {   /* repaint the case under each panel first so the rounded edges stay clean */
-                GdipSetClipRect(g, r[k].x, r[k].y, r[k].w, r[k].h, CombineModeReplace);
+                GdipSetClipRect(g, r[k].x - 1, r[k].y - 1, r[k].w + 2, r[k].h + 2, CombineModeReplace);
                 DrawCase(g);
             }
             GdipResetClip(g);
@@ -770,20 +781,26 @@ static void Redraw(int level)
             DrawMini(g, i);
             Invalidate(gLcd[i]);
             Invalidate(gMini[i]);
-            whole = 1;
+        } else if (lv[i] == 2) {
+            GpSolidFill *bg;
+            RF r = gSecR[i];
+            GdipCreateSolidFill(LCD_BG, &bg);
+            GdipFillRectangle(g, (GpBrush *)bg, r.x, r.y, r.w, r.h);
+            GdipDeleteBrush((GpBrush *)bg);
+            DrawSecs(g, i, t.wSecond);
+            Invalidate(r);
         }
         DrawPie(g, i, whole);
         Invalidate(gPie[i]);
     }
     GdipDeleteGraphics(g);
-    if (level == 2) InvalidateRect(gWnd, NULL, FALSE);
 }
 static void Relayout(void)
 {
     int w, h;
     RECT wr;
     Layout();
-    w = (int)ceilf(W_LOG * gScale); h = (int)ceilf(gH * gScale);
+    w = (int)ceilf(gW * gScale); h = (int)ceilf(gH * gScale);
     if (w != gBw || h != gBh) {
         BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), w, -h, 1, 32 } };
         void *bits;
@@ -794,76 +811,44 @@ static void Relayout(void)
         SelectObject(gMdc, gBmp);
         GdipCreateBitmapFromScan0(w, h, w * 4, PixelFormat32bppPARGB, (BYTE *)bits, &gBm);
         gBw = w; gBh = h;
+        MakeCase();
         GetWindowRect(gWnd, &wr);
         SetWindowPos(gWnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    Redraw(2);
+    RedrawAll();
 }
 
 /* ---------- behaviour ---------- */
 static void Tick(void)
 {
-    long long sec;
-    int step, full = 0;
+    long long next = 100 * MS;
+    int i, lv[2] = { 0, 0 }, relay = 0;
     CheckJump(0);
     gNow = PreciseFt();
-    sec = gNow / CL_TICK;
-    step = (int)(gNow / (100 * MS) % 10);
-    if (sec != gLastSec) { gLastSec = sec; full = CheckAlarms(gNow) ? 2 : 1; }
-    else if (gRing >= 0 && step == 5) full = 1;
-    if (full) Redraw(full);
-    else if (step != gLastStep) Redraw(0);
-    gLastStep = step;
-    SetTimer(gWnd, TM_TICK, (UINT)((100 * MS - gNow % (100 * MS)) / MS) + 1, NULL);   /* just after the next 0.1 s */
+    for (i = 0; i < 2; i++) {   /* each clock steps on its own 0.1 s boundary (the second one is offset by 0.01 s units) */
+        long long t = ClockFt(i, gNow), sec = t / CL_TICK;
+        int step = (int)(t / (100 * MS) % 10);
+        if (!Visible(i)) continue;
+        if (sec != gLastSec[i]) { gLastSec[i] = sec; relay |= CheckAlarm(i, gNow); lv[i] = 2; }
+        else if (step != gLastStep[i]) lv[i] = gRing == i && step % 5 == 0 ? 3 : 1;   /* the ringing row blinks at 0.5 s */
+        gLastStep[i] = step;
+        if (100 * MS - t % (100 * MS) < next) next = 100 * MS - t % (100 * MS);
+    }
+    if (relay) Relayout(); else RedrawParts(lv);
+    SetTimer(gWnd, TM_TICK, (UINT)(next / MS) + 1, NULL);   /* just after the next 0.1 s */
 }
-static void Edited(void) { ArmAlarms(); Redraw(2); }
-static void EditStep(int id)
+static void SetOffset(int cs)
 {
-    int k = (id - B_EDIT) / E_N, e = (id - B_EDIT) % E_N;
-    int d = e == E_HM ? -60 : e == E_HP ? 60 : e == E_MM ? -1 : 1;
-    gA[k].hm = ((gA[k].hm + d) % 1440 + 1440) % 1440;
-    gA[k].on = 1;   /* changing the time arms it */
-    Edited();
-}
-static void SetOffset(int ds)
-{
-    gS.ds = ds;
+    gS.cs = cs;
     ArmAlarms();
     Save();
-    Redraw(2);
+    RedrawAll();
 }
 static void Press(int id)   /* acts on button down (SET needs the exact moment) */
 {
-    int k = (id - B_EDIT) / E_N, e = (id - B_EDIT) % E_N;
-    if (id == B_ALM0 || id == B_ALM1) { gEdit[id - B_ALM0] ^= 1; Relayout(); return; }
-    if (id == B_ADJ) { gAdj ^= 1; Relayout(); return; }
-    if (id >= B_M1S && id <= B_P1S) {
-        static const int step[5] = { -10, -1, 0, 1, 10 };
-        SetOffset(id == B_SET ? cl_set_offset_ds(PreciseFt() / MS) : gS.ds + step[id - B_M1S]);
-        return;
-    }
-    if (id < B_EDIT) return;
-    if (e <= E_MP) { EditStep(id); SetTimer(gWnd, TM_REPEAT, 400, NULL); return; }
-    if (e == E_TEST) { gTest = 1; SoundStart(); Redraw(2); return; }   /* sounds only while held */
-    if (e == E_ONOFF) gA[k].on ^= 1;
-    else if (e == E_ONCE) { gA[k].days = 0; gA[k].on = 1; }
-    else if (e == E_DAILY) { gA[k].days = 0x7F; gA[k].on = 1; }
-    else {
-        int b = cl_day_bit(e - E_D0);   /* from 一回 / 毎日 a day button picks just that day */
-        gA[k].days = gA[k].days == 0 || gA[k].days == 0x7F ? b : gA[k].days ^ b;
-        gA[k].on = 1;
-    }
-    Save();
-    Edited();
-}
-static void Release(int id)
-{
-    KillTimer(gWnd, TM_REPEAT);
-    if (id >= B_EDIT) {
-        int e = (id - B_EDIT) % E_N;
-        if (e == E_TEST) { gTest = 0; if (gRing < 0) SoundStop(); }
-        if (e <= E_MP) Save();
-    }
+    static const int step[5] = { -100, -10, 0, 10, 100 };
+    if (id == B_ADJ) { gAdj ^= 1; Relayout(); }
+    else if (id >= B_M1S) SetOffset(id == B_SET ? cl_set_offset_cs(PreciseFt() / MS) : gS.cs + step[id - B_M1S]);
 }
 static void Topmost(void)
 {
@@ -877,54 +862,200 @@ static int HitTest(int cx, int cy)
         if (gBtn[i].w > 0 && x >= gBtn[i].x && x < gBtn[i].x + gBtn[i].w && y >= gBtn[i].y && y < gBtn[i].y + gBtn[i].h) return i;
     return -1;
 }
-
-enum { M_DATE = 100, M_SHOW0, M_SHOW1, M_NONE, M_OFFSET, M_SYNC, M_EXIT, M_CITY = 200 };
-static void Menu(void)
+static int ClockAt(POINT sp, int face)   /* which clock is under a screen point (face: only its LCD) */
 {
-    HMENU m = CreatePopupMenu(), sub = CreatePopupMenu();
-    wchar_t s[160];
-    POINT pt;
-    int i, cmd, z = gS.kind == K_ZONE;
-    AppendMenuW(sub, MF_STRING | (gS.kind == K_NONE ? MF_CHECKED : 0), M_NONE, L"なし");
-    swprintf(s, 160, L"ずれのある時計（%ls）", gS.oname);
-    AppendMenuW(sub, MF_STRING | (gS.kind == K_OFFSET ? MF_CHECKED : 0), M_OFFSET, s);
-    AppendMenuW(sub, MF_SEPARATOR, 0, NULL);
-    for (i = 0; i < NCITY; i++)
-        AppendMenuW(sub, MF_STRING | (z && !wcscmp(gS.zone, CITY[i].key) ? MF_CHECKED : 0), M_CITY + i, CITY[i].name);
-    AppendMenuW(m, MF_STRING | (gShowDate ? MF_CHECKED : 0), M_DATE, L"月日・曜日を表示");
-    AppendMenuW(m, MF_STRING | (gShow[0] ? MF_CHECKED : 0) | (Visible(1) ? 0 : MF_GRAYED), M_SHOW0, L"精確な時計を表示");
-    AppendMenuW(m, MF_STRING | (gShow[1] && gS.kind ? MF_CHECKED : 0) | (gS.kind && gShow[0] ? 0 : MF_GRAYED), M_SHOW1, L"2つめの時計を表示");
-    AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, L"2つめの時計");
-    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(m, MF_STRING | (gBusy ? MF_GRAYED : 0), M_SYNC, L"今すぐ時刻を合わせる");
-    if (gSynced) {
-        long long age = (Mono() - gSyncMono) / CL_TICK / 60;
-        swprintf(s, 160, L"%ls: %lld分前  PCとの差 %+.3f秒  往復 %lldms", gServer, age, gOff / (double)CL_TICK, gRtt / MS);
-    } else swprintf(s, 160, gHaveErr ? L"%ls: 合わせられません" : L"%ls: 合わせています…", gServer);
-    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, s);
-    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(m, MF_STRING, M_EXIT, L"終了");
-    GetCursorPos(&pt);
-    SetForegroundWindow(gWnd);
-    cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, gWnd, NULL);
-    DestroyMenu(m);
-    if (!cmd) return;
-    if (cmd == M_EXIT) { PostMessageW(gWnd, WM_CLOSE, 0, 0); return; }
-    if (cmd == M_SYNC) { StartSync(); return; }
-    if (cmd == M_DATE) gShowDate ^= 1;
-    else if (cmd == M_SHOW0) gShow[0] ^= 1;
-    else if (cmd == M_SHOW1) gShow[1] ^= 1;
-    else if (cmd == M_NONE) { gS.kind = K_NONE; gShow[0] = 1; }
-    else if (cmd == M_OFFSET) { gS.kind = K_OFFSET; gShow[1] = 1; }
-    else if (cmd >= M_CITY) {
-        gS.kind = K_ZONE; gShow[1] = 1;
-        lstrcpynW(gS.zname, CITY[cmd - M_CITY].name, 40);
-        SetZone(CITY[cmd - M_CITY].key);
+    RECT wr;
+    float x, y;
+    int i;
+    GetWindowRect(gWnd, &wr);
+    x = (sp.x - wr.left) / gScale; y = (sp.y - wr.top) / gScale;
+    for (i = 0; i < 2; i++) {
+        RF r = face ? gLcd[i] : gReg[i];
+        if (Visible(i) && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return i;
     }
-    if (gS.kind != K_OFFSET) gAdj = 0;
+    return -1;
+}
+
+/* ---------- small dialogs (alarm settings, offset and name) ---------- */
+enum { D_ON = 10, D_H, D_M, D_ONCE, D_DAILY, D_WK, D_DAY0, D_TEST = D_DAY0 + 7, D_NAME, D_POS, D_NEG, D_OH, D_OM, D_OS };
+static HWND gDlg;
+static int gDlgKind, gDlgK, gDlgInit;
+static HFONT gDlgFont;
+static float gDs;
+static HWND Ctl(const wchar_t *cls, const wchar_t *txt, DWORD st, int x, int y, int w, int h, int id)
+{
+    HWND c = CreateWindowExW(wcscmp(cls, L"EDIT") ? 0 : WS_EX_CLIENTEDGE, cls, txt, WS_CHILD | WS_VISIBLE | st,
+                             (int)(x * gDs), (int)(y * gDs), (int)(w * gDs), (int)(h * gDs), gDlg, (HMENU)(INT_PTR)id, gInst, NULL);
+    SendMessageW(c, WM_SETFONT, (WPARAM)gDlgFont, TRUE);
+    return c;
+}
+static WNDPROC gBtnProc;
+static LRESULT CALLBACK TestProc(HWND h, UINT m, WPARAM w, LPARAM l)   /* TEST: sounds while the button is held */
+{
+    LRESULT r;
+    if (m == WM_LBUTTONDOWN || (m == WM_KEYDOWN && w == VK_SPACE)) { gTest = 1; SoundStart(); }
+    r = CallWindowProcW(gBtnProc, h, m, w, l);
+    if (gTest && (m == WM_LBUTTONUP || m == WM_CAPTURECHANGED || m == WM_KEYUP || m == WM_KILLFOCUS)) {
+        gTest = 0;
+        if (gRing < 0) SoundStop();
+    }
+    return r;
+}
+static void SetNum(int id, int v) { SetDlgItemInt(gDlg, id, v, FALSE); }
+static void OpenDlg(int kind, int k)
+{
+    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU, ex = gTop ? WS_EX_TOPMOST : 0;
+    UINT dpi = GetDpiForWindow(gWnd);
+    NONCLIENTMETRICSW ncm = { sizeof ncm };
+    wchar_t b[40];
+    RECT wr, rc, wa;
+    int dx, i, w = 292, h = kind == 1 ? 158 : 168, s, c, d, m, sc;
+    if (gDlg) DestroyWindow(gDlg);
+    gDlgKind = kind; gDlgK = k; gDs = dpi / 96.0f;
+    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0, dpi);
+    gDlgFont = CreateFontIndirectW(&ncm.lfMessageFont);
+    rc = (RECT){ 0, 0, (int)(w * gDs), (int)(h * gDs) };
+    AdjustWindowRectExForDpi(&rc, style, FALSE, ex, dpi);
+    GetWindowRect(gWnd, &wr);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    dx = wr.left - (rc.right - rc.left) - 8;   /* beside the clock, so the clock stays visible */
+    if (dx < wa.left) dx = wr.right + 8;
+    gDlg = CreateWindowExW(ex, L"zmlworks.PCDlg", kind == 1 ? (k ? L"アラーム設定（2つめの時計）" : L"アラーム設定（精確な時計）") : L"2つめの時計の名前と差",
+                           style, dx, wr.top, rc.right - rc.left, rc.bottom - rc.top, gWnd, NULL, gInst, NULL);
+    gDlgInit = 1;
+    if (kind == 1) {
+        const Alarm *a = &gA[k];
+        Ctl(L"BUTTON", L"オン", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 14, 56, 22, D_ON);
+        CheckDlgButton(gDlg, D_ON, a->on);
+        Ctl(L"EDIT", L"", ES_NUMBER | ES_CENTER | WS_TABSTOP, 84, 14, 38, 22, D_H);
+        Ctl(L"STATIC", L"時", 0, 126, 17, 18, 18, -1);
+        Ctl(L"EDIT", L"", ES_NUMBER | ES_CENTER | WS_TABSTOP, 150, 14, 38, 22, D_M);
+        Ctl(L"STATIC", L"分", 0, 192, 17, 18, 18, -1);
+        SendDlgItemMessageW(gDlg, D_H, EM_LIMITTEXT, 2, 0);
+        SendDlgItemMessageW(gDlg, D_M, EM_LIMITTEXT, 2, 0);
+        SetNum(D_H, a->hm / 60); SetNum(D_M, a->hm % 60);
+        Ctl(L"BUTTON", L"一回", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 14, 50, 60, 20, D_ONCE);
+        Ctl(L"BUTTON", L"毎日", BS_AUTORADIOBUTTON, 84, 50, 60, 20, D_DAILY);
+        Ctl(L"BUTTON", L"曜日", BS_AUTORADIOBUTTON, 154, 50, 60, 20, D_WK);
+        CheckRadioButton(gDlg, D_ONCE, D_WK, a->days == 0 ? D_ONCE : a->days == 0x7F ? D_DAILY : D_WK);
+        for (i = 0; i < 7; i++) {
+            wchar_t n[2] = { L"月火水木金土日"[i], 0 };
+            Ctl(L"BUTTON", n, BS_AUTOCHECKBOX | WS_TABSTOP, 14 + i * 38, 78, 38, 20, D_DAY0 + i);
+            CheckDlgButton(gDlg, D_DAY0 + i, (a->days & cl_day_bit(i)) != 0);
+        }
+        gBtnProc = (WNDPROC)SetWindowLongPtrW(Ctl(L"BUTTON", L"TEST（押している間だけ鳴ります）", BS_PUSHBUTTON | WS_TABSTOP, 14, 112, 190, 28, D_TEST),
+                                              GWLP_WNDPROC, (LONG_PTR)TestProc);
+        Ctl(L"BUTTON", L"閉じる", BS_PUSHBUTTON | WS_TABSTOP, 214, 112, 64, 28, IDCANCEL);
+    } else {
+        cl_split_cs(gS.cs, &s, &c, &d, &sc);
+        Ctl(L"STATIC", L"名前", 0, 14, 17, 40, 18, -1);
+        Ctl(L"EDIT", gS.name, ES_AUTOHSCROLL | WS_TABSTOP, 58, 14, 214, 22, D_NAME);
+        SendDlgItemMessageW(gDlg, D_NAME, EM_LIMITTEXT, 12, 0);
+        Ctl(L"STATIC", L"差", 0, 14, 53, 40, 18, -1);
+        Ctl(L"BUTTON", L"+（進み）", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 58, 50, 90, 20, D_POS);
+        Ctl(L"BUTTON", L"−（遅れ）", BS_AUTORADIOBUTTON, 154, 50, 90, 20, D_NEG);
+        CheckRadioButton(gDlg, D_POS, D_NEG, s ? D_NEG : D_POS);
+        Ctl(L"EDIT", L"", ES_NUMBER | ES_CENTER | WS_TABSTOP, 14, 80, 40, 22, D_OH);
+        Ctl(L"STATIC", L"時間", 0, 58, 83, 34, 18, -1);
+        Ctl(L"EDIT", L"", ES_NUMBER | ES_CENTER | WS_TABSTOP, 98, 80, 40, 22, D_OM);
+        Ctl(L"STATIC", L"分", 0, 142, 83, 18, 18, -1);
+        Ctl(L"EDIT", L"", ES_CENTER | WS_TABSTOP, 168, 80, 64, 22, D_OS);
+        Ctl(L"STATIC", L"秒", 0, 236, 83, 18, 18, -1);
+        SetNum(D_OH, c); SetNum(D_OM, d);
+        swprintf(b, 40, sc % 100 ? L"%d.%02d" : L"%d", sc / 100, sc % 100);
+        SetDlgItemTextW(gDlg, D_OS, b);
+        Ctl(L"STATIC", L"精確な時計との差（秒は小数第2位まで）", 0, 14, 108, 264, 18, -1);
+        Ctl(L"BUTTON", L"OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 124, 132, 74, 28, IDOK);
+        Ctl(L"BUTTON", L"キャンセル", BS_PUSHBUTTON | WS_TABSTOP, 204, 132, 74, 28, IDCANCEL);
+        (void)m;
+    }
+    gDlgInit = 0;
+    ShowWindow(gDlg, SW_SHOW);
+}
+static void ApplyAlarm(int id)   /* any change in the alarm dialog arms the alarm and applies at once */
+{
+    Alarm *a = &gA[gDlgK];
+    wchar_t b[8];
+    int h = -1, m = -1, mode, i, days = 0;
+    GetDlgItemTextW(gDlg, D_H, b, 8); if (b[0]) h = _wtoi(b);
+    GetDlgItemTextW(gDlg, D_M, b, 8); if (b[0]) m = _wtoi(b);
+    if (h >= 0 && h < 24 && m >= 0 && m < 60) a->hm = h * 60 + m;
+    if (id >= D_DAY0 && id < D_DAY0 + 7) CheckRadioButton(gDlg, D_ONCE, D_WK, D_WK);
+    mode = IsDlgButtonChecked(gDlg, D_ONCE) ? 0 : IsDlgButtonChecked(gDlg, D_DAILY) ? 1 : 2;
+    for (i = 0; i < 7; i++) if (IsDlgButtonChecked(gDlg, D_DAY0 + i)) days |= cl_day_bit(i);
+    a->days = mode == 0 ? 0 : mode == 1 ? 0x7F : days;
+    a->on = id == D_ON ? IsDlgButtonChecked(gDlg, D_ON) : 1;
+    CheckDlgButton(gDlg, D_ON, a->on);
+    Save();
+    ArmAlarms();
+    Relayout();
+}
+static void ApplyOffset(void)
+{
+    wchar_t b[40];
+    GetDlgItemTextW(gDlg, D_NAME, gS.name, 16);
+    GetDlgItemTextW(gDlg, D_OS, b, 40);
+    gS.cs = cl_hms_to_cs(IsDlgButtonChecked(gDlg, D_NEG), (int)GetDlgItemInt(gDlg, D_OH, NULL, FALSE),
+                         (int)GetDlgItemInt(gDlg, D_OM, NULL, FALSE), cl_parse_cs(b));
     ArmAlarms();
     Save();
     Relayout();
+}
+static LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    int id = LOWORD(wp), code = HIWORD(wp);
+    switch (msg) {
+    case WM_COMMAND:
+        if (gDlgInit) return 0;
+        if (id == IDCANCEL) DestroyWindow(h);
+        else if (gDlgKind == 2) { if (id == IDOK) { ApplyOffset(); DestroyWindow(h); } }
+        else if (id != D_TEST && (code == BN_CLICKED || code == EN_CHANGE)) ApplyAlarm(id);
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        if (gTest) { gTest = 0; if (gRing < 0) SoundStop(); }
+        DeleteObject(gDlgFont);
+        gDlg = NULL;
+        return 0;
+    }
+    (void)lp;
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+/* ---------- right-click menu: the clock under the cursor, then the shared items ---------- */
+enum { M_DATE = 100, M_ALARM, M_ALMON, M_NAME, M_SYNC, M_EXIT };
+static void Menu(void)
+{
+    HMENU m = CreatePopupMenu();
+    wchar_t s[160];
+    POINT pt;
+    int cmd, c;
+    GetCursorPos(&pt);
+    c = ClockAt(pt, 0);
+    if (c >= 0) {
+        AppendMenuW(m, MF_STRING, M_ALARM, L"アラーム設定…");
+        AppendMenuW(m, MF_STRING | (gA[c].on ? MF_CHECKED : 0), M_ALMON, L"アラームを有効にする");
+        if (c) AppendMenuW(m, MF_STRING, M_NAME, L"名前と差の設定…");
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    }
+    AppendMenuW(m, MF_STRING | (gShowDate ? MF_CHECKED : 0), M_DATE, L"月日・曜日を表示");
+    AppendMenuW(m, MF_STRING | (gBusy ? MF_GRAYED : 0), M_SYNC, L"今すぐ時刻を合わせる");
+    if (gSynced) swprintf(s, 160, L"%ls: %lld分前  PCとの差 %+.3f秒  往復 %lldms", gServer, (Mono() - gSyncMono) / CL_TICK / 60, gOff / (double)CL_TICK, gRtt / MS);
+    else swprintf(s, 160, gHaveErr ? L"%ls: 合わせられません" : L"%ls: 合わせています…", gServer);
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, s);
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, M_EXIT, L"終了");
+    SetForegroundWindow(gWnd);
+    cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, gWnd, NULL);
+    DestroyMenu(m);
+    if (cmd == M_EXIT) PostMessageW(gWnd, WM_CLOSE, 0, 0);
+    else if (cmd == M_SYNC) StartSync();
+    else if (cmd == M_ALARM) OpenDlg(1, c);
+    else if (cmd == M_NAME) OpenDlg(2, 1);
+    else if (cmd == M_ALMON) { gA[c].on ^= 1; ArmAlarms(); Save(); Relayout(); }
+    else if (cmd == M_DATE) { gShowDate ^= 1; Save(); Relayout(); }
 }
 
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -936,10 +1067,18 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         ScreenToClient(h, &pt);
         return HitTest(pt.x, pt.y) >= 0 ? HTCLIENT : HTCAPTION;
     }
-    case WM_NCLBUTTONDBLCLK:
+    case WM_NCLBUTTONDBLCLK: {   /* double-click a clock: hide it; with one left, bring both back */
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        int c = ClockAt(pt, 1);
+        if (c >= 0) {
+            if (gShow[0] && gShow[1]) gShow[c] = 0; else gShow[0] = gShow[1] = 1;
+            Save();
+            Relayout();
+        }
         return 0;
+    }
     case WM_NCLBUTTONDOWN:
-        if (gRing >= 0) { StopRing(); Redraw(2); return 0; }   /* any click silences a ringing alarm */
+        if (gRing >= 0) { StopRing(); return 0; }   /* any click silences a ringing alarm */
         break;
     case WM_NCRBUTTONUP:
     case WM_RBUTTONUP:
@@ -949,11 +1088,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CONTEXTMENU:
         return 0;
     case WM_LBUTTONDOWN:
-        if (gRing >= 0) { StopRing(); Redraw(2); return 0; }
+        if (gRing >= 0) { StopRing(); return 0; }
         if ((gPress = HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) < 0) return 0;
         SetCapture(h);
         if (gPress > B_CLOSE) Press(gPress);
-        Redraw(2);
+        RedrawAll();
         return 0;
     case WM_LBUTTONUP:
         id = gPress;
@@ -963,29 +1102,27 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (id == B_CLOSE) { PostMessageW(h, WM_CLOSE, 0, 0); return 0; }
             gTop = !gTop; Topmost(); Save();
         }
-        if (id > B_CLOSE) Release(id);
-        Redraw(2);
+        RedrawAll();
         return 0;
     case WM_CAPTURECHANGED:
-        if (gPress > B_CLOSE) { Release(gPress); gPress = -1; Redraw(2); }
+        if (gPress >= 0) { gPress = -1; RedrawAll(); }
         return 0;
     case WM_MOUSEMOVE:
         if ((id = HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) != gHover) {
             TRACKMOUSEEVENT te = { sizeof te, TME_LEAVE, h, 0 };
             TrackMouseEvent(&te);
             gHover = id;
-            Redraw(2);
+            RedrawAll();
         }
         return 0;
     case WM_MOUSELEAVE:
     case WM_NCMOUSEMOVE:
-        if (gHover >= 0) { gHover = -1; Redraw(2); }
+        if (gHover >= 0) { gHover = -1; RedrawAll(); }
         break;
     case WM_TIMER:
         if (wp == TM_TICK) Tick();
         else if (wp == TM_SYNC) { KillTimer(h, TM_SYNC); StartSync(); }
-        else if (wp == TM_REPEAT) { if (gPress >= B_EDIT) EditStep(gPress); SetTimer(h, TM_REPEAT, 70, NULL); }
-        else if (wp == TM_RINGEND) { StopRing(); Redraw(2); }
+        else if (wp == TM_RINGEND) StopRing();
         return 0;
     case WM_APP_SYNC: {
         SyncRes *r = (SyncRes *)lp;
@@ -998,13 +1135,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         } else gHaveErr = 1;
         SetTimer(h, TM_SYNC, r->ok ? gSyncMin * 60000u : 5 * 60000u, NULL);   /* failed: retry in 5 min */
         HeapFree(GetProcessHeap(), 0, r);
-        Redraw(2);
+        RedrawAll();
         return 0;
     }
     case WM_TIMECHANGE:     /* fires when the OS clock is stepped (not when w32time slews it) */
         CheckJump(1);
         ArmAlarms();
-        Redraw(2);
+        RedrawAll();
         return 0;
     case WM_POWERBROADCAST:
         if (wp == PBT_APMRESUMEAUTOMATIC) { CheckJump(0); SetTimer(h, TM_SYNC, 5000, NULL); }
@@ -1016,7 +1153,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_SIZE:
-        if (wp == SIZE_RESTORED) Redraw(2);
+        if (wp == SIZE_RESTORED) RedrawAll();
         return 0;
     case WM_ERASEBKGND:
         return 1;
@@ -1073,19 +1210,24 @@ static int Shot(const wchar_t *file, const wchar_t *what)
     gNow = (long long)((ULONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime) + 630 * MS;
     gIni[0] = 0;
     gSynced = 1; gRtt = 14 * MS; gSyncMono = Mono();
-    gS.kind = K_OFFSET; gS.ds = -23;
-    SetZone(L"Eastern Standard Time");
+    gS.cs = -235;
+    gShowDate = 0;
+    if (!wcscmp(what, L"date")) gShowDate = 1;
     if (!wcscmp(what, L"adjust")) gAdj = 1;
+    if (!wcscmp(what, L"named")) { lstrcpyW(gS.name, L"サーバー"); gShowDate = 1; gAdj = 1; gTop = 1; }
     if (!wcscmp(what, L"alarm")) {
         gA[0] = (Alarm){ 1, 7 * 60 + 30, 0x7F };
-        gA[1] = (Alarm){ 1, 12 * 60 + 35, 0x3E };
-        gEdit[1] = 1; gS.kind = K_ZONE; gTop = 1;
+        gA[1] = (Alarm){ 1, 12 * 60 + 35, 0x1F << 1 };
+        lstrcpyW(gS.name, L"会議室");
+        gShowDate = 1;
     }
-    if (!wcscmp(what, L"single")) { gS.kind = K_NONE; gShowDate = 0; gSynced = 0; gA[0] = (Alarm){ 1, 6 * 60 + 45, 2 | 8 | 32 }; }
-    if (!wcscmp(what, L"world")) { gS.kind = K_ZONE; gSyncMono = Mono() - 5 * 3600 * CL_TICK; }
-    Layout();
+    if (!wcscmp(what, L"single")) { gShow[1] = 0; gShowDate = 1; gSynced = 0; gA[0] = (Alarm){ 1, 6 * 60 + 45, 0 }; }
+    if (!wcscmp(what, L"hidden")) { gShow[0] = 0; gS.cs = 6000 * 5 + 250; lstrcpyW(gS.name, L"京都"); }
     gScale = 2;
-    GdipCreateBitmapFromScan0((INT)(W_LOG * 2), (INT)ceilf(gH * 2), 0, PixelFormat32bppPARGB, NULL, &bm);
+    Layout();
+    gBw = (int)ceilf(gW * 2); gBh = (int)ceilf(gH * 2);
+    MakeCase();
+    GdipCreateBitmapFromScan0(gBw, gBh, 0, PixelFormat32bppPARGB, NULL, &bm);
     GdipGetImageGraphicsContext((GpImage *)bm, &g);
     GdipScaleWorldTransform(g, 2, 2, MatrixOrderPrepend);
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
@@ -1109,6 +1251,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show)
     POINT pos;
     int w, h, corner = 2 /* DWMWCP_ROUND */;
     (void)hp; (void)cmd;
+    gInst = hi;
     pQITP = (VOID (WINAPI *)(PULONGLONG))(void *)GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "QueryInterruptTimePrecise");
     GdiplusStartup(&tok, &gin, NULL);
     InitGraphics();
@@ -1123,13 +1266,18 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show)
     wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
     wc.lpszClassName = L"zmlworks.PreciseClock";
     RegisterClassExW(&wc);
-    gWnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, APPNAME, WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
+    wc.lpfnWndProc = DlgProc;
+    wc.hIcon = wc.hIconSm = NULL;
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = L"zmlworks.PCDlg";
+    RegisterClassExW(&wc);
+    gWnd = CreateWindowExW(WS_EX_APPWINDOW, L"zmlworks.PreciseClock", APPNAME, WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
                            0, 0, 100, 100, NULL, NULL, hi, NULL);
     if (!gWnd) return 1;
     DwmSetWindowAttribute(gWnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof corner);
     gScale = GetDpiForWindow(gWnd) / 96.0f;
     Layout();
-    w = (int)ceilf(W_LOG * gScale); h = (int)ceilf(gH * gScale);
+    w = (int)ceilf(gW * gScale); h = (int)ceilf(gH * gScale);
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     pos.x = IniInt(L"Clock", L"X", wa.right - w - 24);
     pos.y = IniInt(L"Clock", L"Y", wa.top + 24);
@@ -1145,6 +1293,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show)
     StartSync();
     Tick();
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
+        if (gDlg && IsDialogMessageW(gDlg, &m)) continue;
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }

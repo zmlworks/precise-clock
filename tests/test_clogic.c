@@ -14,37 +14,53 @@ static void test_set(void)
 {
     long long base = 1700000040000LL;   /* a whole minute (ms) */
     EQ(base % MIN, 0);
-    EQ(cl_set_offset_ds(base), 0);
-    EQ(cl_set_offset_ds(base + 2300), -23);    /* target hit :00 when precise was :02.3 -> target is 2.3 s behind */
-    EQ(cl_set_offset_ds(base - 1700), 17);     /* precise :58.3 -> target 1.7 s ahead */
-    EQ(cl_set_offset_ds(base + 29949), -299);
-    EQ(cl_set_offset_ds(base + 29999), -300);
-    EQ(cl_set_offset_ds(base + 30000), 300);   /* exactly half: rounds to the next minute */
-    EQ(cl_set_offset_ds(base + 30001), 300);
-    EQ(cl_set_offset_ds(base + 59951), 0);
-    EQ(cl_set_offset_ds(base + 59949), 1);
-    EQ(cl_set_offset_ds(base + 40), 0);
-    EQ(cl_set_offset_ds(base + 50), -1);
-    EQ(cl_set_offset_ds(-1000), 10);           /* negative input stays sane */
+    EQ(cl_set_offset_cs(base), 0);
+    EQ(cl_set_offset_cs(base + 2300), -230);   /* target hit :00 when precise was :02.3 -> target is 2.3 s behind */
+    EQ(cl_set_offset_cs(base + 2347), -235);   /* 0.01 s resolution: 2.347 -> 2.35 */
+    EQ(cl_set_offset_cs(base + 2344), -234);
+    EQ(cl_set_offset_cs(base + 2345), -235);   /* half rounds away from zero */
+    EQ(cl_set_offset_cs(base - 1700), 170);    /* precise :58.3 -> target 1.7 s ahead */
+    EQ(cl_set_offset_cs(base - 1704), 170);
+    EQ(cl_set_offset_cs(base - 1705), 171);
+    EQ(cl_set_offset_cs(base + 29949), -2995);
+    EQ(cl_set_offset_cs(base + 29999), -3000);
+    EQ(cl_set_offset_cs(base + 30000), 3000);  /* exactly half: rounds to the next minute */
+    EQ(cl_set_offset_cs(base + 30001), 3000);
+    EQ(cl_set_offset_cs(base + 59951), 5);
+    EQ(cl_set_offset_cs(base + 59996), 0);
+    EQ(cl_set_offset_cs(base + 4), 0);
+    EQ(cl_set_offset_cs(base + 5), -1);
+    EQ(cl_set_offset_cs(-1000), 100);          /* negative input stays sane */
 }
-static void test_ds(void)
+static void test_cs(void)
 {
-    wchar_t s[32];
-    int ds = 0, i;
-    EQ(cl_round_ds(0), 0); EQ(cl_round_ds(49), 0); EQ(cl_round_ds(50), 1); EQ(cl_round_ds(-50), -1); EQ(cl_round_ds(-149), -1);
-    for (i = 0; i < 10; i++) ds += 1;         /* ten +0.1 s presses = exactly +1 s, no float drift */
-    EQ(ds, 10);
-    ds = -23 + 10 - 1;
-    EQ(ds, -14);
-    cl_fmt_offset(s, 32, 0); SEQ(s, L"±0秒");
-    cl_fmt_offset(s, 32, -23); SEQ(s, L"−2.3秒");
-    cl_fmt_offset(s, 32, 23); SEQ(s, L"+2.3秒");
-    cl_fmt_offset(s, 32, -1); SEQ(s, L"−0.1秒");
-    cl_fmt_offset(s, 32, 120); SEQ(s, L"+12秒");
-    cl_fmt_zone_diff(s, 32, -14 * 60); SEQ(s, L"−14時間");
-    cl_fmt_zone_diff(s, 32, -210); SEQ(s, L"−3時間30分");
-    cl_fmt_zone_diff(s, 32, 60); SEQ(s, L"+1時間");
-    cl_fmt_zone_diff(s, 32, 0); SEQ(s, L"±0時間");
+    wchar_t s[48];
+    int cs = 0, i, neg, h, m, sc;
+    EQ(cl_round_cs(0), 0); EQ(cl_round_cs(4), 0); EQ(cl_round_cs(5), 1); EQ(cl_round_cs(-5), -1); EQ(cl_round_cs(-14), -1);
+    for (i = 0; i < 10; i++) cs += 10;        /* ten +0.1 s presses = exactly +1 s, no float drift */
+    EQ(cs, 100);
+    cs += -100 + 1;                            /* -1秒 then +0.01 s: still integral */
+    EQ(cs, 1);
+    cl_fmt_diff(s, 48, 0); SEQ(s, L"±0秒");
+    cl_fmt_diff(s, 48, -235); SEQ(s, L"−2.35秒");
+    cl_fmt_diff(s, 48, 235); SEQ(s, L"+2.35秒");
+    cl_fmt_diff(s, 48, -230); SEQ(s, L"−2.3秒");
+    cl_fmt_diff(s, 48, -1); SEQ(s, L"−0.01秒");
+    cl_fmt_diff(s, 48, 10); SEQ(s, L"+0.1秒");
+    cl_fmt_diff(s, 48, 1200); SEQ(s, L"+12秒");
+    cl_fmt_diff(s, 48, -14 * 360000); SEQ(s, L"−14時間");
+    cl_fmt_diff(s, 48, -(3 * 360000 + 30 * 6000)); SEQ(s, L"−3時間30分");
+    cl_fmt_diff(s, 48, 360000); SEQ(s, L"+1時間");
+    cl_fmt_diff(s, 48, 6000 + 250); SEQ(s, L"+1分2.5秒");
+    cl_fmt_diff(s, 48, 360000 + 6000 * 2 + 5); SEQ(s, L"+1時間2分0.05秒");
+    cl_split_cs(-(5 * 360000 + 7 * 6000 + 1234), &neg, &h, &m, &sc);
+    EQ(neg, 1); EQ(h, 5); EQ(m, 7); EQ(sc, 1234);
+    EQ(cl_hms_to_cs(neg, h, m, sc), -(5 * 360000 + 7 * 6000 + 1234));
+    EQ(cl_parse_cs(L"2.35"), 235); EQ(cl_parse_cs(L"2.3"), 230); EQ(cl_parse_cs(L"2"), 200); EQ(cl_parse_cs(L".5"), 50);
+    EQ(cl_parse_cs(L"2.345"), 235); EQ(cl_parse_cs(L"2.344"), 234); EQ(cl_parse_cs(L""), 0); EQ(cl_parse_cs(L"-1.5x"), 150);
+    EQ(cl_hms_to_cs(0, 0, 0, 0), 0);
+    EQ(cl_hms_to_cs(0, 0, 90, 0), 90 * 6000);      /* minutes may exceed 59 when typed */
+    EQ(cl_hms_to_cs(1, 500, 0, 0), -99 * 360000);  /* clamped */
 }
 static void test_ntp(void)
 {
@@ -107,7 +123,7 @@ static void test_beep(void)
 int main(void)
 {
     setlocale(LC_ALL, "C.UTF-8");
-    test_set(); test_ds(); test_ntp(); test_alarm(); test_beep();
+    test_set(); test_cs(); test_ntp(); test_alarm(); test_beep();
     printf("%d checks, %d failed\n", runs, fails);
     return fails != 0;
 }

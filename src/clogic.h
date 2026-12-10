@@ -14,11 +14,13 @@ void cl_ntp_offset(long long t1, long long t2, long long t3, long long t4, long 
 /* 0 = never synced, 1 = stale or poor round trip, 2 = healthy */
 int cl_sync_health(int synced, long long age_ms, long long rtt_ms, long long interval_ms);
 
-/* second-clock offset is kept in tenths of a second */
-int cl_round_ds(long long ms);                 /* ms -> 0.1 s, half away from zero */
-int cl_set_offset_ds(long long precise_ms);    /* SET: target shows :00 now -> offset to the nearest minute */
-void cl_fmt_offset(wchar_t *s, size_t n, int ds);        /* "+2.3秒" "−0.1秒" "±0秒" */
-void cl_fmt_zone_diff(wchar_t *s, size_t n, int minutes); /* "−14時間" "+5時間30分" "±0時間" */
+/* second-clock offset is kept in hundredths of a second (cs) */
+int cl_round_cs(long long ms);                 /* ms -> 0.01 s, half away from zero */
+int cl_set_offset_cs(long long precise_ms);    /* SET: target shows :00 now -> offset to the nearest minute */
+void cl_fmt_diff(wchar_t *s, size_t n, int cs);          /* "+2.35秒" "−14時間" "+5時間30分" "+1分2.5秒" "±0秒" */
+void cl_split_cs(int cs, int *neg, int *h, int *m, int *scs);   /* cs -> sign, hours, minutes, seconds in cs */
+int cl_hms_to_cs(int neg, int h, int m, long long scs);
+long long cl_parse_cs(const wchar_t *s);                  /* "2.345" -> 235 (seconds text to hundredths, rounded; junk is ignored) */
 
 /* alarms: hm = minutes of day, days bit0 = Sunday .. bit6 = Saturday, 0 = once, 0x7F = every day */
 typedef struct { int on, hm, days; } Alarm;
